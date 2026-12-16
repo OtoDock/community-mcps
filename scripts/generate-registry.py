@@ -11,6 +11,14 @@ Usage:
     python scripts/generate-registry.py --check --against <git rev>
                                                    # also hold git+ entries to
                                                    # the registry at that rev
+    python scripts/generate-registry.py --validate # check every entry, write
+                                                   # and compare nothing
+    python scripts/generate-registry.py --ci EVENT --repository OWNER/NAME [--against REV]
+                                                   # the rule of validate.yml
+
+A publish signs the public catalog's registry.json: it adds `catalog`,
+`sequence` and `signature` at the top and `files_sha256` to each entry. The
+generator never writes them and `--check` compares without them.
 
 Each entry's `platform_min_version` in the registry is the higher of the one
 its manifest declares and the floor its fields imply, read from the OtoDock
@@ -440,6 +448,94 @@ def _registry_at(rev: str) -> dict:
     return json.loads(out.stdout)
 
 
+# What a publish adds to registry.json and the generator never writes.
+SIGNED_KEYS = ("catalog", "sequence", "signature")
+FILES_KEY = "files_sha256"
+CATALOG = "mcps"
+PUBLIC_REPO = "OtoDock/community-mcps"
+
+
+def _unsigned(doc: dict) -> dict:
+    """The list without what a publish adds, and without `updated_at`."""
+    out = {k: v for k, v in doc.items() if k not in SIGNED_KEYS and k != "updated_at"}
+    for key, value in out.items():
+        if isinstance(value, list):
+            out[key] = [{k: v for k, v in e.items() if k != FILES_KEY} if isinstance(e, dict) else e
+                        for e in value]
+    return out
+
+
+def _bytes_at(rev: str) -> bytes | None:
+    import subprocess
+    out = subprocess.run(["git", "-C", str(REPO_ROOT), "show", f"{rev}:registry.json"], capture_output=True)
+    return out.stdout if out.returncode == 0 else None
+
+
+def _resolves(rev: str) -> bool:
+    import subprocess
+    out = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "-q", "--verify", f"{rev}^{{commit}}"],
+                         capture_output=True)
+    return out.returncode == 0
+
+
+def _signed_problem(doc: dict, base: dict | None) -> str | None:
+    """Why a list pushed to the public catalog is not one a publish wrote:
+    its catalog, a number above its base's, a signature of two strings."""
+    if doc.get("catalog") != CATALOG:
+        return f"`catalog` is not {CATALOG!r}"
+    sequence = doc.get("sequence")
+    if type(sequence) is not int or sequence < 1:
+        return "`sequence` is not a whole number of 1 or more"
+    before = (base or {}).get("sequence")
+    if type(before) is int and sequence <= before:
+        return f"`sequence` {sequence} is not above the base's {before}"
+    signature = doc.get("signature")
+    if not (isinstance(signature, dict) and set(signature) == {"key_id", "ed25519"}
+            and all(isinstance(v, str) for v in signature.values())):
+        return "`signature` is not an object of two strings"
+    return None
+
+
+def _public_ci(event: str, against: str | None, registry: dict) -> int:
+    """In the public catalog a publish writes registry.json: a pull request
+    leaves it as its base had it, and a push to main keeps its signature."""
+    current = REGISTRY_PATH.read_bytes() if REGISTRY_PATH.is_file() else None
+    if event == "pull_request":
+        if not against or not _resolves(against):
+            print("The pull request's base could not be read, so registry.json cannot be compared with it.",
+                  file=sys.stderr)
+            return 1
+        if _bytes_at(against) != current:
+            print("registry.json is written by a publish. Leave it out of the pull request.", file=sys.stderr)
+            return 1
+        print(f"every entry is valid ({len(registry['mcps'])} MCPs); registry.json is left to the publish")
+        return 0
+    stale = _stale(registry)
+    if stale:
+        print(stale, file=sys.stderr)
+        return 1
+    base_bytes = _bytes_at(against) if against else None
+    try:
+        base = json.loads(base_bytes) if base_bytes else None
+    except ValueError:
+        base = None
+    problem = _signed_problem(json.loads(current or b"{}"), base)
+    if problem:
+        print(f"This list has no signature. Only a publish changes registry.json ({problem}).", file=sys.stderr)
+        return 1
+    print("registry.json is current and signed")
+    return 0
+
+
+def _stale(registry: dict) -> str | None:
+    if not REGISTRY_PATH.is_file():
+        return "registry.json missing"
+    existing = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+    if _unsigned(existing) != _unsigned(registry):
+        return "registry.json is stale — run scripts/generate-registry.py"
+    return None
+
+
 def _write(registry: dict, path: Path) -> None:
     text = json.dumps(registry, indent=2, ensure_ascii=False) + "\n"
     path.write_text(text, encoding="utf-8")
@@ -459,6 +555,21 @@ def main() -> int:
              "this git revision (a ref that moved needs a new version).",
     )
     parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="Check every entry (with --against, the git+ refs too); write and compare nothing.",
+    )
+    parser.add_argument(
+        "--ci",
+        metavar="EVENT",
+        help="The rule of validate.yml for a GitHub event (push, pull_request).",
+    )
+    parser.add_argument(
+        "--repository",
+        metavar="OWNER/NAME",
+        help=f"With --ci: the repository it runs in ({PUBLIC_REPO} is the public catalog).",
+    )
+    parser.add_argument(
         "--schema",
         metavar="PATH",
         help=f"The platform's manifest schema (default: ${SCHEMA_ENV}, else ../oto-dock/mcps/manifest.schema.json).",
@@ -466,11 +577,12 @@ def main() -> int:
     args = parser.parse_args()
 
     registry = _build_registry(_load_schema(args.schema))
+    check = args.check or bool(args.ci)
 
     previous = None
     if args.against:
-        previous = _registry_at(args.against)
-    elif not args.check and REGISTRY_PATH.is_file():
+        previous = _registry_at(args.against) if _bytes_at(args.against) is not None else None
+    elif not (check or args.validate) and REGISTRY_PATH.is_file():
         previous = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
     if previous is not None:
         problems = _git_ref_moves_without_version(previous, registry)
@@ -478,17 +590,15 @@ def main() -> int:
             print("\n".join(problems), file=sys.stderr)
             return 1
 
-    if args.check:
-        if not REGISTRY_PATH.is_file():
-            print("registry.json missing", file=sys.stderr)
-            return 1
-        existing = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        # Ignore updated_at when comparing — only structural diffs matter.
-        existing.pop("updated_at", None)
-        candidate = {**registry}
-        candidate.pop("updated_at", None)
-        if existing != candidate:
-            print("registry.json is stale — run scripts/generate-registry.py", file=sys.stderr)
+    if args.ci and args.repository == PUBLIC_REPO:
+        return _public_ci(args.ci, args.against, registry)
+    if args.validate:
+        print(f"every entry is valid ({len(registry['mcps'])} MCPs)")
+        return 0
+    if check:
+        stale = _stale(registry)
+        if stale:
+            print(stale, file=sys.stderr)
             return 1
         print(f"registry.json is up to date ({len(registry['mcps'])} MCPs)")
         return 0

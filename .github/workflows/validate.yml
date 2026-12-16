@@ -63,17 +63,19 @@ jobs:
       - name: Registry is current and every manifest validates
         # Against the base as well: a git+ entry whose pinned commit moved
         # must move its version (an install reads the version as the release).
+        # In the public catalog a publish writes registry.json and signs it:
+        # a pull request leaves it as its base had it, and a push to main
+        # keeps its signature. Here in the prep the list is unsigned and must
+        # be current (the generator's --ci reads the repository's name).
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
         run: |
           if [ "$EVENT_NAME" = pull_request ]; then base="origin/$BASE_REF"; else base="$BEFORE"; fi
-          if [ -n "$base" ] && git rev-parse -q --verify "$base^{commit}" >/dev/null; then
-            python3 scripts/generate-registry.py --check --against "$base"
-          else
-            python3 scripts/generate-registry.py --check
-          fi
+          git rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1 || base=""
+          python3 scripts/generate-registry.py --ci "$EVENT_NAME" --repository "$REPOSITORY" ${base:+--against "$base"}
       - name: No install-time rejects
         run: |
           # The two things the installer rejects outright: a committed .env

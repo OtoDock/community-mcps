@@ -9,10 +9,12 @@ Thanks for wanting to add an MCP! This guide covers the layout, schemas, and con
 3. Write a `manifest.json` (schema below).
 4. Write a `README.md` (template at the end of this file).
 5. Add your install assets: `Dockerfile`, `package.json`, `requirements.txt`, etc.
-6. Run `python scripts/generate-registry.py` to refresh `registry.json`.
+6. Run `python scripts/generate-registry.py --validate` to check your entry. Leave `registry.json` out of the PR: a publish writes it.
 7. Open a PR.
 
-CI runs `scripts/generate-registry.py --check`. It also validates every `manifest.json` against the platform's manifest schema: `mcps/manifest.schema.json` in [OtoDock/oto-dock](https://github.com/OtoDock/oto-dock), fetched at the release named in `.github/workflows/validate.yml`. The maintainer review checks for the items in the **PR review checklist** at the end of this file.
+We apply an accepted pull request to the catalog ourselves and publish it, and then close the pull request. It is never merged here. A publish writes `registry.json` and signs it. From OtoDock 2.1, an install checks that signature.
+
+CI runs `scripts/generate-registry.py --validate` on a PR and fails one that changes `registry.json`. It also validates every `manifest.json` against the platform's manifest schema: `mcps/manifest.schema.json` in [OtoDock/oto-dock](https://github.com/OtoDock/oto-dock), fetched at the release named in `.github/workflows/validate.yml`. The maintainer review checks for the items in the **PR review checklist** at the end of this file.
 
 CI also runs the writing check, the job `prose`. It reads the files that `.prose.json` lists: every README and the descriptions a person sees. The rules are in [WRITING.md](https://github.com/OtoDock/oto-dock/blob/main/WRITING.md) of OtoDock/oto-dock. To run it before you push:
 
@@ -538,7 +540,7 @@ Maintainers reviewing community MCP PRs verify:
 - [ ] OS deps that must be present are in `system_requirements` (enforced), not just `requires_system_packages` (display-only).
 - [ ] `author` / `author_url` name the upstream project whose server code the entry wraps.
 - [ ] An `icon.png`, if present, is the upstream project's official mark, unaltered and permitted for this use. Its source is recorded in the README (see [Provenance and icon](#provenance-and-icon)).
-- [ ] `registry.json` regenerated (`python scripts/generate-registry.py`) and committed.
+- [ ] `python scripts/generate-registry.py --validate` passes, and the PR leaves `registry.json` as it is.
 
 ## Provenance and icon
 
