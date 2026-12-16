@@ -39,8 +39,7 @@
       "key": "ACTIVITYPUB_ENABLE_WRITES",
       "label": "Enable write tools (post, boost, follow, …)",
       "input_type": "text",
-      "default": "true",
-      "user_overridable": true
+      "default": "true"
     }
   ],
   "env": {

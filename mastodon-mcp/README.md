@@ -49,9 +49,8 @@ The platform installs the npm package at install time (unpinned, bounded
   first use in that chat. One Allow then covers that tool for the rest of the
   chat. Scheduled tasks, triggers and calls run write tools without asking.
 
-  To hide the write tools, set **Enable write tools** to `false` (per-user
-  overridable). Then injected fediverse content cannot trigger account
-  actions.
+  To hide the write tools, set **Enable write tools** to `false`. Then
+  injected fediverse content cannot trigger account actions.
 
   The upstream login stores a READ-ONLY token when writes are off at login
   time. So turning writes on later needs a re-login. An install that took

@@ -1,6 +1,6 @@
 {
   "registry_version": "1",
-  "updated_at": "2026-12-16T09:33:44Z",
+  "updated_at": "2026-12-16T09:35:21Z",
   "platform_min_version": "1.0.0",
   "mcps": [
     {
@@ -246,7 +246,7 @@
       "image": "",
       "url_host": "",
       "version_constraint": ">=3.2.1,<4",
-      "manifest_hash": "61559ff07f70f199",
+      "manifest_hash": "1e0c247eb804d0e5",
       "manifest_url": "./mastodon-mcp/manifest.json",
       "readme_url": "./mastodon-mcp/README.md",
       "icon_url": null,
@@ -262,11 +262,11 @@
       "platform_min_version": "1.0.0",
       "trust": "third-party",
       "assignment_mode": "auto",
-      "size_bytes": 5294,
+      "size_bytes": 5237,
       "deprecated": false,
       "patched": false,
       "patch_note": null,
-      "files_sha256": "2291c71e689a1e8752e2e0c34bac866a8b866fb961ab50962dafc5abd2d7d8cb"
+      "files_sha256": "f21a1eba958cec73844ca6d43aa0f05820a78042d1860d5f38101715925b3874"
     },
     {
       "name": "nextcloud",
@@ -471,9 +471,9 @@
     }
   ],
   "catalog": "mcps",
-  "sequence": 2,
+  "sequence": 3,
   "signature": {
     "key_id": "a1a010f0d9aa64fe",
-    "ed25519": "zCl10YlqeSH9dScufzwJKUczHUkA4P1eeplA3NBYse8UCp3EtT4vbg8HxvsOaOVtFgvFFVPfWdMUqc7E0fpBBg"
+    "ed25519": "JNWBMaAKnBUWW1btVHbZAfgoubl8nT6iMTvKq0GxV0FzQl5qrMMTnaE2PgTCnMpF3w0rtkV4P-O3w735rGwtCQ"
   }
 }
