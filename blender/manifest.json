@@ -3,7 +3,7 @@
   "server_name": "blender",
   "label": "Blender",
   "description": "Drive a running Blender on this machine via the official Blender Lab MCP server: inspect the scene, run bpy Python, render. Requires the official Blender MCP add-on installed + enabled in Blender. The platform installs the SERVER from git, and the user installs the add-on once.",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "category": "community",
   "author": "Blender",
   "author_url": "https://projects.blender.org/lab/blender_mcp",
@@ -23,8 +23,7 @@
       "key": "BLENDER_PATH",
       "label": "Blender executable for the background (_for_cli) tools",
       "input_type": "text",
-      "default": "blender",
-      "user_overridable": true
+      "default": "blender"
     }
   ],
   "env": {},

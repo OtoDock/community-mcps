@@ -66,7 +66,7 @@ Build artifacts and **anything that could carry a secret**: `*/node_modules/`, `
 | `server` | object | yes | Runtime + transport config (see [`server` object](#server-object)). |
 | `credentials` | object | no | How the MCP authenticates: `type: "none" \| "per_user" \| "infra"`, plus optional `oauth`, `service_account`, `webhooks`. See [Credentials](#credentials). |
 | `instances` | object | no | Admin-managed instances (URL + token, multi-host configs). See [Instances](#instances-object-admin-managed-credentialsconfig). |
-| `config` | array | no | Admin-managed key/value config exposed in the dashboard. `user_overridable: true` lets each user override a value. See below the table. |
+| `config` | array | no | Admin-managed key/value config exposed in the dashboard. `user_overridable: true` lets each person set their own value. See below the table. |
 | `env` | object | no | Static env vars set on every launch (Docker `.env` write, or every stdio session start). |
 | `agent_env` | object | no | Per-session env vars resolved at session start. Use `${session.*}` tokens. |
 | `path_env` | object | no | Workspace-relative paths declared by role. See [Path conventions](#path-conventions-shared-contract). |
@@ -97,6 +97,8 @@ Build artifacts and **anything that could carry a secret**: `*/node_modules/`, `
 **`version`.** For node/python, leave it empty (`""`). These entries are unpinned and install the latest published version. The platform records the resolved version into each install's local manifest.
 
 For docker/git+, the version is semver, bumped on any user-visible change. A git+ entry's version moves with every ref: the registry generator refuses a moved ref under the same version.
+
+**`user_overridable`.** From OtoDock 2.1.0 a person sets their own value for a marked row under **Your own settings** on their account's card. An empty value means the admin's. The platform accepts the mark only on a node or python tool that runs over stdio and keeps a plain account for each person (`credentials.type` `per_user`, no `oauth`). It refuses the mark on a password, on a row a network target or an instance field names, and on a row a `${config:...}` token reads. Mark only what a person may choose for themselves, such as their own server's address. Never mark a limit an admin sets.
 
 **`config` defaults.** From OtoDock 1.8.0 a row's `default` reaches the MCP until an admin saves another value. On an older platform only a saved value does. So a default that must hold everywhere (a safety setting) also goes in `env`, which a saved value overrides.
 

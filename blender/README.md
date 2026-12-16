@@ -24,6 +24,6 @@ Dropping the zip from [blender.org/lab/mcp-server](https://www.blender.org/lab/m
 
 The platform installs the MCP **server** from git. The add-on is the in-Blender bridge the server talks to (default `127.0.0.1:9876`).
 
-The background tools (`*_for_cli`) start their own Blender process. Set **Blender executable** (`BLENDER_PATH`, default `blender`) when Blender is not on the machine's `PATH`. Each user can override it for their own machine.
+The background tools (`*_for_cli`) start their own Blender process. Set **Blender executable** (`BLENDER_PATH`, default `blender`) when Blender is not on the machine's `PATH`.
 
 `execute_blender_code` and `execute_blender_code_for_cli` run any Python inside Blender. They follow the chat's permission mode like the other tools. The machine's App connectors grant is the consent: where it is on, a chat in Ask or Auto runs them without asking.

@@ -1,6 +1,6 @@
 {
   "registry_version": "1",
-  "updated_at": "2026-12-16T09:25:37Z",
+  "updated_at": "2026-12-16T09:33:44Z",
   "platform_min_version": "1.0.0",
   "mcps": [
     {
@@ -8,13 +8,13 @@
       "label": "Blender",
       "description": "Drive a running Blender on this machine via the official Blender Lab MCP server: inspect the scene, run bpy Python, render. Requires the official Blender MCP add-on installed + enabled in Blender. The platform installs the SERVER from git, and the user installs the add-on once.",
       "category": "community",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "runtime": "python",
       "source": "git+https://projects.blender.org/lab/blender_mcp.git@2cea8d566dde07fbac28a61d698909d69724e853#subdirectory=mcp",
       "image": "",
       "url_host": "",
       "version_constraint": "",
-      "manifest_hash": "1cf607c6ad30cb08",
+      "manifest_hash": "5eed72656d0d077d",
       "manifest_url": "./blender/manifest.json",
       "readme_url": "./blender/README.md",
       "icon_url": null,
@@ -30,11 +30,11 @@
       "platform_min_version": "1.0.0",
       "trust": "maintained",
       "assignment_mode": "auto",
-      "size_bytes": 7139,
+      "size_bytes": 7058,
       "deprecated": false,
       "patched": false,
       "patch_note": null,
-      "files_sha256": "8a8a8cfa6a8f164038bc32ed6303239a69d92566e0d34bee4db2e17ac6310632"
+      "files_sha256": "cb5da03b1a6c29ce57b5062a8a55f2024863465fe381a2ff8ea22e2f12fffc7e"
     },
     {
       "name": "bluesky-mcp",
@@ -471,9 +471,9 @@
     }
   ],
   "catalog": "mcps",
-  "sequence": 1,
+  "sequence": 2,
   "signature": {
     "key_id": "a1a010f0d9aa64fe",
-    "ed25519": "X8SjvFnNOinD_UM1rRd8Fk2HMddsv5d8j-p-sTJF3yKyx4noXxj4wajljStGHAUTxWOd6HCiix54_LgF3sckAg"
+    "ed25519": "zCl10YlqeSH9dScufzwJKUczHUkA4P1eeplA3NBYse8UCp3EtT4vbg8HxvsOaOVtFgvFFVPfWdMUqc7E0fpBBg"
   }
 }
