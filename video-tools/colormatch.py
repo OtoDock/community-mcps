@@ -23,13 +23,19 @@ is applied in. numpy is imported lazily — parse_ref stays import-light for
 the validator.
 """
 
+import contextlib
+import hashlib
+import os
+import secrets
+import tempfile
+from pathlib import Path
+
 MATCH_KEYS = ("ref", "ramp_from", "ramp_to", "strength", "target_time")
 
 _QUANTILES = (0.0, 0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 0.98, 1.0)
 _STATS_MAX_WIDTH = 480
-# A probe and one frame's decode end within these: a stuck read never
-# holds a render, and with it the tool's busy answer, for good.
-_PROBE_TIMEOUT_S = 30
+# One frame's decode ends within this (the probe has its own 30 s): a stuck
+# read never holds a render, and with it the tool's busy answer, for good.
 _FRAME_TIMEOUT_S = 60
 
 
@@ -48,51 +54,45 @@ def parse_ref(ref: str) -> tuple[str, float]:
     return path, time
 
 
-def _frame_size(path: str) -> tuple[int, int]:
-    import subprocess
-
-    from fftools import FFPROBE, run_sync
+async def _frame_size(path: str) -> tuple[int, int]:
+    from fftools import FFmpegError, probe, video_stream
 
     try:
-        out = run_sync(
-            [FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=width,height", "-of", "csv=p=0", path],
-            last_is_input=True, capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
-        w, h = [int(x) for x in out.stdout.strip().split(",")[:2]]
-    except (ValueError, subprocess.TimeoutExpired):
-        raise ValueError(f"could not read the frame size of '{path}'")
-    return w, h
+        vs = video_stream(await probe(path)) or {}
+        return int(vs["width"]), int(vs["height"])
+    except (FFmpegError, KeyError, TypeError, ValueError):
+        raise ValueError(f"could not read the frame size of '{path}'") from None
 
 
-def _grab_frames(path: str, times: list[float], head: str = ""):
+async def _grab_frames(path: str, times: list[float], head: str = ""):
     """Sample BGR frames at the given seconds through ffmpeg (downscaled
     for stats), decoded in the RGB the LUT is later applied in: `head` is
     the chain's setparams declaration for the fields the file leaves
     untagged. (cv2's decoder honours tags but reads an untagged HD file
     with the 601 matrix — measured — which is not what lut3d sees after
-    the head tag.) Returns at least one frame or raises ValueError."""
-    import subprocess
-
+    the head tag.) Each decode is a run the call's cancel kills, on one
+    decoder thread: it claims no memory, and a 4K 10-bit frame's decoder
+    holds about three frames per thread. Returns at least one frame or
+    raises ValueError."""
     import numpy as np
 
-    from fftools import FFMPEG, run_sync
+    from fftools import FFmpegError, run_ffmpeg
 
-    w, h = _frame_size(path)
+    w, h = await _frame_size(path)
     ow = min(_STATS_MAX_WIDTH, w)
     oh = max(2, int(round(h * ow / w / 2)) * 2)
     vf = ",".join(f for f in (head, f"scale={ow}:{oh}:flags=area", "format=bgr24") if f)
     frames = []
     for t in times:
         try:
-            proc = run_sync(
-                [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin",
-                 "-ss", f"{max(0.0, t):.3f}", "-i", path, "-vf", vf,
-                 "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
-                capture_output=True, timeout=_FRAME_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
+            buf, _ = await run_ffmpeg(
+                ["-loglevel", "error", "-nostdin", "-threads", "1", "-ss", f"{max(0.0, t):.3f}",
+                 "-i", path,
+                 "-vf", vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+                timeout=_FRAME_TIMEOUT_S, heavy=False, capture_stdout=True)
+        except FFmpegError:
             continue   # a frame that never decodes reads like an unreadable one
-        buf = proc.stdout
-        if proc.returncode != 0 or len(buf) != ow * oh * 3:
+        if len(buf) != ow * oh * 3:
             continue   # past the end / unreadable — like a failed cv2 read
         frames.append(np.frombuffer(buf, np.uint8).reshape(oh, ow, 3).copy())
     if not frames:
@@ -143,22 +143,88 @@ def write_cube(lut, size: int, path: str) -> None:
         fh.write("\n".join(lines) + "\n")
 
 
-def generate_match_lut(target_path: str, target_times: list[float],
-                       ref_path: str, ref_times: list[float],
-                       out_path: str, strength: float = 1.0,
-                       size: int = 33, *, target_head: str = "",
-                       ref_head: str = "") -> None:
+async def generate_match_lut(target_path: str, target_times: list[float],
+                             ref_path: str, ref_times: list[float],
+                             out_path: str, strength: float = 1.0,
+                             size: int = 33, *, target_head: str = "",
+                             ref_head: str = "") -> None:
     """Sample both sides, build the target→reference LUT, write .cube.
     `target_head` / `ref_head` are the two files' colour declarations
     (color.head_tags → tag_filter) so the samples are read in the RGB the
-    LUT is applied in. Blocking (ffmpeg decode + numpy) — call via
-    asyncio.to_thread."""
-    tgt = _rgb_quantiles(_grab_frames(target_path, target_times, target_head))
-    ref = _rgb_quantiles(_grab_frames(ref_path, ref_times, ref_head))
-    write_cube(_build_lut(tgt, ref, strength, size), size, out_path)
+    LUT is applied in. The decodes are runs a cancel kills; the numpy work
+    runs in a thread."""
+    import asyncio
+
+    tgt = await asyncio.to_thread(_rgb_quantiles, await _grab_frames(target_path, target_times, target_head))
+    ref = await asyncio.to_thread(_rgb_quantiles, await _grab_frames(ref_path, ref_times, ref_head))
+    await asyncio.to_thread(lambda: write_cube(_build_lut(tgt, ref, strength, size), size, out_path))
 
 
 def sample_window(t: float, lo: float, hi: float) -> list[float]:
     """Three sample times around t clamped to [lo, hi] — a small window
     beats a single frame (motion blur, flicker)."""
     return [max(lo, t - 0.15), min(max(lo, t), hi), min(hi, t + 0.15)]
+
+
+# The LUTs one sampling made, kept in the tool's own temp folder: a preview
+# and then a final, or frames and a render, sample the same frames once.
+CACHE_DIR = Path(tempfile.gettempdir()) / "vt-match"
+CACHE_MAX_FILES = 128
+
+
+def _cache_key(target_path: str, target_times: list[float], ref_path: str,
+               ref_times: list[float], strength: float, target_head: str, ref_head: str) -> str:
+    """Both files themselves (device, inode, size and times, read with no
+    link followed), the session's agent, and the sampling. Blocking: a
+    thread runs it."""
+    from shared import _agent_var, read_identity
+
+    try:
+        files = [read_identity(target_path), read_identity(ref_path)]
+    except FileNotFoundError as exc:
+        raise ValueError(f"file not found: {exc.filename}") from None
+    ids = ":".join(f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+                   for st in files)
+    raw = (f"{_agent_var.get()}:{ids}:{target_times}:{ref_times}:{strength:.4f}"
+           f":{target_head}:{ref_head}")
+    return hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def _prune_cache() -> None:
+    """Keep the newest ``CACHE_MAX_FILES`` LUTs."""
+    try:
+        files = sorted(CACHE_DIR.glob("match-*.cube"), key=lambda p: p.stat().st_mtime)
+        for victim in files[:-CACHE_MAX_FILES]:
+            victim.unlink()
+    except OSError:
+        pass
+
+
+async def match_lut(target_path: str, target_times: list[float], ref_path: str,
+                    ref_times: list[float], strength: float = 1.0, *, target_head: str = "",
+                    ref_head: str = "") -> str:
+    """The path of the target→reference LUT in the tool's own cache, made by
+    ``generate_match_lut`` the first time this sampling is asked for. Two
+    calls that miss on one key write temps of their own, and the rename
+    makes the last one win."""
+    import asyncio
+
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    key = await asyncio.to_thread(_cache_key, target_path, target_times, ref_path, ref_times,
+                                  strength, target_head, ref_head)
+    out = CACHE_DIR / f"match-{key}.cube"
+    if out.exists():
+        os.utime(out)
+        return str(out)
+    tmp = CACHE_DIR / f".match-{key}.{secrets.token_hex(8)}.cube"
+    try:
+        await generate_match_lut(target_path, target_times, ref_path, ref_times, str(tmp), strength,
+                                 target_head=target_head, ref_head=ref_head)
+        os.replace(tmp, out)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    _prune_cache()
+    return str(out)
+

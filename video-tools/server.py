@@ -6,10 +6,14 @@ workspace; this server analyzes media, compiles the composition to an ffmpeg
 filtergraph, and renders web-safe MP4.
 
 Modules: shared.py (session binding, paths), fftools.py (ffmpeg layer),
-composition.py (schema), compiler.py (filtergraph), renderer.py (orchestration),
-captions.py, color.py, analysis.py, quickops.py, project.py (handlers).
+composition.py (schema), edit/ (editing features, each with its clip keys
+and ops), compiler.py (filtergraph), windows.py (the windows a render runs
+in), renderer.py (orchestration), captions.py, color.py, analysis.py,
+quickops.py, project.py (handlers). A tool is a schema in TOOLS and a line in
+HANDLERS.
 """
 
+import importlib
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -21,6 +25,7 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
+import edit
 from shared import MCP_PORT, begin_call, fix_write_root, logger, set_request_context
 
 _CLIP_SCHEMA_DOC = (
@@ -32,8 +37,10 @@ _CLIP_SCHEMA_DOC = (
     "first render, cached after), blend = fast motion-smear, duplicate = "
     "default frame repeat (judders unless the source is high-fps; 60/120 "
     "fps sources retime natively, no synthesis needed); speed_ramp: "
-    "{from, to, curve: linear|ease_in|ease_out} = SPEED RAMP (base media "
-    "clips; replaces speed) — compiled as 6 constant-speed segments over "
+    "{from, to, curve: linear|ease_in|ease_out} or {points: [[t, speed], "
+    "...]} (t in source seconds from the clip's in, straight lines between "
+    "points: fast, slow on the hit, fast again) = SPEED RAMP (base media "
+    "clips; replaces speed) — compiled as constant-speed segments over "
     "the source span, slow segments use interpolate like plain slow "
     "motion; the classic move is {from: 1, to: 0.25, curve: ease_out} + "
     "interpolate: flow + motion_blur, clip muted with music over it; "
@@ -126,6 +133,10 @@ _CLIP_SCHEMA_DOC = (
     "warm-golden, cool-matte, vivid, faded-retro."
 )
 
+# An output path's rule, said on every tool that writes one.
+_OUTPUT_PLACE = ("A path in the agents' folders: one under /tmp, or anywhere outside them, is refused "
+                 "by design.")
+
 TOOLS = [
     Tool(
         name="probe_media",
@@ -170,6 +181,7 @@ TOOLS = [
                     "default": 27,
                 },
                 "columns": {"type": "integer", "description": "Contact-sheet columns. Default 4.", "default": 4},
+                "output_path": {"type": "string", "description": "Also save the picture here (.png or .jpg), instead of beside the clip. " + _OUTPUT_PLACE},
             },
             "required": ["path"],
         },
@@ -210,6 +222,7 @@ TOOLS = [
                     "description": "Seconds into the file (max 24)",
                 },
                 "columns": {"type": "integer", "default": 4},
+                "output_path": {"type": "string", "description": "Also save the picture here (.png or .jpg). " + _OUTPUT_PLACE},
             },
             "required": ["path", "timestamps"],
         },
@@ -295,7 +308,10 @@ TOOLS = [
             "render_composition. Edit ONLY through edit_composition — never "
             "write the .vproj.json with a file tool (on satellite installs a "
             "hand-written file can silently miss the render until the turn "
-            "ends, so you render a stale timeline).\n\n" + _CLIP_SCHEMA_DOC
+            "ends, so you render a stale timeline). A timeline a script wrote "
+            "as JSON becomes a project with from_file: it is read and checked "
+            "like 'composition', and a file still on its way from a computer "
+            "is said so.\n\n" + _CLIP_SCHEMA_DOC
         ),
         inputSchema={
             "type": "object",
@@ -309,6 +325,12 @@ TOOLS = [
                     "type": "object",
                     "description": "Full composition object (advanced — overrides 'project')",
                 },
+                "from_file": {
+                    "type": "string",
+                    "description": ("Or a JSON file with the full composition (a timeline a "
+                                    "script wrote): read and checked like 'composition'. Up to "
+                                    "16 MB."),
+                },
                 "create_new": {"type": "boolean", "description": "Overwrite if the file exists. Default false."},
             },
             "required": ["path"],
@@ -321,7 +343,9 @@ TOOLS = [
             "continue-on-error, saved once). Operations:\n"
             "add_clip {track: 'video'|'overlay'|'audio'|index, clip: {…}, at?} "
             "(overlay/audio tracks auto-create) · update_clip {track, index, "
-            "patch {…} — null deletes a key} · remove_clip {track, index} · "
+            "patch {…} — null deletes a key; e.g. {op: 'update_clip', track: "
+            "'video', index: 3, patch: {in: 2.5, out: 4.0, color: {lut: "
+            "'filmic'}}} changes one clip and keeps the rest} · remove_clip {track, index} · "
             "move_clip {track, from, to} · set_transition {index, transition: "
             "xfade-name|'cut', duration} (transition INTO base clip index) · "
             "add_track {kind} · remove_track {track} · set_project {width/"
@@ -336,10 +360,13 @@ TOOLS = [
             "is used), bold (default true), italic} · "
             "set_audio_master {gain_db, loudnorm: true|{target_lufs, "
             "true_peak, lra, mode: auto|linear|dynamic}, eq, compress, "
-            "limiter}.\n"
-            "Common transitions: fade, dissolve, circleopen, wipeleft, "
-            "slideleft, smoothleft, zoomin, pixelize (full xfade set "
-            "supported). WOW PRESETS (social-style, duration 0.1–0.6s): "
+            "limiter}"
+            + "".join(f" · {name} {doc}" for name, doc in edit.OP_DOCS.items())
+            + ".\n"
+            "Common transitions: fade, dissolve (a crossfade), circleopen, "
+            "wipeleft, slideleft, smoothleft, zoomin, pixelize (full xfade "
+            "set supported; pixel_dissolve is ffmpeg's random-pixel "
+            "dissolve). WOW PRESETS (social-style, duration 0.1–0.6s): "
             "whip_pan, zoom_punch, flash_cut, glitch, spin, shake — these "
             "style the frames around a HARD CUT (no overlap, timeline "
             "unchanged) and hit hardest on a beat; glitch and shake are "
@@ -352,9 +379,11 @@ TOOLS = [
             "PREMIUM MOTION PRESETS (overlap like an xfade): whip_left / "
             "whip_right (a real camera whip: both frames WRAP around "
             "eased slow-fast-slow — no clip edge ever shows — and the "
-            "swap hides under peak blur mid-whip) and luma_wipe (the "
+            "swap hides under peak blur mid-whip), luma_wipe (the "
             "next scene grows out of the brightest shapes of the outgoing "
-            "frame — an organic mask-style reveal, no mask asset needed). "
+            "frame — an organic mask-style reveal, no mask asset needed) and "
+            "defocus (a crossfade while the outgoing shot blurs out and the "
+            "next comes into focus, 0.6–1.5s). "
             "Slow filmic joins: use fadeblack/fadewhite or dissolve at "
             "1.5–3s. Returns per-op results "
             "+ validation + the computed timeline.\n\n" + _CLIP_SCHEMA_DOC
@@ -379,7 +408,8 @@ TOOLS = [
             "clip's start/end after transition overlaps. Renders run this "
             "automatically. format=json answers the same as data (issues, "
             "duration, base clips with their places, the other tracks' clips) "
-            "for a page that draws the timeline."
+            "for a page that draws the timeline. Both end with Video Tools' "
+            "memory: the most it may use and what it holds now."
         ),
         inputSchema={
             "type": "object",
@@ -401,20 +431,23 @@ TOOLS = [
             "result reports which normalization ran (linear gain vs the "
             "dynamic leveller — auto mode warns when ffmpeg fell back to "
             "dynamic; set audio_master.loudnorm.mode 'linear' to forbid it) "
-            "and the loudness/true-peak/LRA MEASURED on the encoded file "
-            "(AAC adds up to ~1 dB of true-peak overshoot above the PCM "
-            "ceiling — set true_peak 1 dB lower for a strict delivered "
-            "ceiling). "
+            "and the loudness/true-peak/LRA MEASURED on the encoded audio "
+            "(when the AAC encode passes the true-peak ceiling, the audio is "
+            "encoded once more with the excess taken off). A final, and any "
+            "background render, also writes <name>.render.json beside its "
+            "output: its state, times, steps, memory, loudness and error. "
             "`crf` overrides the mode's default quality (final 18 / preview "
             "27) — use ~28 to hit small web/site size budgets.\n"
             "range=[start,end] renders just that timeline slice (preview a "
             "transition without rendering the whole video).\n"
             "background=true checks the composition and every path, starts the "
-            "render and answers at once with a job_id: ask render_status(job_id) "
-            "how far it is and for its report, cancel_render(job_id) to stop it. "
-            "A render writes beside its output under a hidden name and takes the "
-            "output's name only when it succeeded. A job lives as long as this "
-            "tool runs: after a restart render_status answers lost.\n"
+            "render and answers at once with a job_id, expected_s (its expected "
+            "seconds: look again once, after that long) and report_file: ask "
+            "render_status(job_id) how far it is and for its report, "
+            "cancel_render(job_id) to stop it. A render writes beside its "
+            "output under a hidden name and takes the output's name only when "
+            "it succeeded. A job's record lasts a week, through the tool's "
+            "sleeps, restarts and updates.\n"
             "Workflow: preview → render_frames to inspect → adjust → final."
         ),
         inputSchema={
@@ -422,10 +455,12 @@ TOOLS = [
             "properties": {
                 "path": {"type": "string", "description": "Composition file path"},
                 "mode": {"type": "string", "enum": ["preview", "final"], "default": "preview"},
-                "output_path": {"type": "string", "description": "Optional output path (default: sibling of the project file)"},
+                "output_path": {"type": "string", "description": "Optional output path (default: sibling of the project file). " + _OUTPUT_PLACE},
                 "range": {
                     "type": "array", "items": {"type": "number"},
-                    "description": "[start, end] seconds on the timeline — render only this slice",
+                    "description": ("[start, end] seconds on the timeline — render only this slice, in "
+                                    "whole frames: both snap to the nearest frame, the start's frame is "
+                                    "in and the end's is not"),
                 },
                 "crf": {
                     "type": "integer", "minimum": 0, "maximum": 51,
@@ -442,16 +477,22 @@ TOOLS = [
     Tool(
         name="render_status",
         description=(
-            "How far a background render is: state (waiting, running, done, "
-            "failed, cancelled, lost), percent, output, and when done the "
-            "render's report (loudness, true peak, warnings), when failed its "
-            "error. lost: the tool restarted, or the render ended over six "
-            "hours ago."
+            "How far a render is, by its job_id, or by its output_path for the "
+            "newest render of that file: state (waiting, running, done, "
+            "failed, cancelled, stopped, lost), percent, the step it is on, "
+            "seconds_left, output, memory (the most Video Tools may use, what "
+            "it holds now, this render's peak), report_file (the "
+            "<name>.render.json beside the output, kept after the tool "
+            "restarts), and when done the render's report (loudness, true "
+            "peak, warnings), when failed its error. stopped: the tool "
+            "restarted while it ran. lost: no render of it is known. A record "
+            "lasts a week, through the tool's sleeps, restarts and updates."
         ),
         inputSchema={
             "type": "object",
-            "properties": {"job_id": {"type": "string", "maxLength": 64}},
-            "required": ["job_id"],
+            "properties": {"job_id": {"type": "string", "maxLength": 64},
+                           "output_path": {"type": "string",
+                                           "description": "Or the render's output file"}},
         },
     ),
     Tool(
@@ -487,7 +528,7 @@ TOOLS = [
                           "description": "Span start, seconds in the file"},
                 "end": {"type": "number",
                         "description": "Span end, seconds in the file (default: the file's end)"},
-                "output_path": {"type": "string", "description": "Optional output path (.jpg)"},
+                "output_path": {"type": "string", "description": "Optional output path (.jpg). " + _OUTPUT_PLACE},
             },
             "required": ["path"],
         },
@@ -511,6 +552,7 @@ TOOLS = [
                     "description": "Timeline seconds (max 16)",
                 },
                 "columns": {"type": "integer", "default": 3},
+                "output_path": {"type": "string", "description": "Also save the picture here (.png or .jpg). " + _OUTPUT_PLACE},
             },
             "required": ["path", "timestamps"],
         },
@@ -550,8 +592,8 @@ TOOLS = [
             "properties": {
                 "html": {"type": "string", "description": "Inline HTML document (preferred)"},
                 "html_path": {"type": "string", "description": "Or: path to an HTML file"},
-                "width": {"type": "integer", "default": 1920},
-                "height": {"type": "integer", "default": 1080},
+                "width": {"type": "integer", "default": 1920, "description": "Pixels, 16–4096"},
+                "height": {"type": "integer", "default": 1080, "description": "Pixels, 16–4096"},
                 "fps": {"type": "number", "default": 30},
                 "duration": {"type": "number", "description": "Clip length in seconds (0.2–120). REQUIRED."},
                 "transparent": {"type": "boolean", "default": False,
@@ -560,7 +602,7 @@ TOOLS = [
                                "description": "Flatten color for mp4 when transparent=true"},
                 "format": {"type": "string", "enum": ["mp4", "webm", "gif", "webp"],
                            "description": "Default: webm when transparent, else mp4"},
-                "output_path": {"type": "string", "description": "Output file path. REQUIRED."},
+                "output_path": {"type": "string", "description": "Output file path. REQUIRED. " + _OUTPUT_PLACE},
             },
             "required": ["duration", "output_path"],
         },
@@ -591,8 +633,8 @@ TOOLS = [
             "properties": {
                 "html": {"type": "string", "description": "Inline HTML document (preferred)"},
                 "html_path": {"type": "string", "description": "Or: path to an HTML file"},
-                "width": {"type": "integer", "default": 1920},
-                "height": {"type": "integer", "default": 1080},
+                "width": {"type": "integer", "default": 1920, "description": "Pixels, 16–4096"},
+                "height": {"type": "integer", "default": 1080, "description": "Pixels, 16–4096"},
                 "scale": {"type": "number", "default": 1,
                           "description": "Device pixel ratio 1–3 — output is width×scale px (use 2 for thumbnails)"},
                 "at": {"type": "number", "default": 0,
@@ -600,7 +642,7 @@ TOOLS = [
                 "transparent": {"type": "boolean", "default": False},
                 "format": {"type": "string", "enum": ["png", "jpeg"], "default": "png"},
                 "quality": {"type": "integer", "default": 92, "description": "JPEG quality"},
-                "output_path": {"type": "string", "description": "Output file path. REQUIRED."},
+                "output_path": {"type": "string", "description": "Output file path. REQUIRED. " + _OUTPUT_PLACE},
             },
             "required": ["output_path"],
         },
@@ -682,7 +724,7 @@ TOOLS = [
                     "type": "array", "items": {"type": "object"},
                     "description": "Operations to apply in order",
                 },
-                "output_path": {"type": "string", "description": "Optional output path"},
+                "output_path": {"type": "string", "description": "Optional output path. " + _OUTPUT_PLACE},
             },
             "required": ["path", "operations"],
         },
@@ -697,7 +739,6 @@ TOOLS = [
 mcp_server = Server("video-tools")
 
 sse = SseServerTransport("/messages/")
-session_manager = StreamableHTTPSessionManager(app=mcp_server, stateless=True)
 
 
 @mcp_server.list_tools()
@@ -705,50 +746,43 @@ async def list_tools() -> list[Tool]:
     return TOOLS
 
 
+# Each tool's handler as "module:function", imported on the tool's first call:
+# librosa and cv2 are heavy imports.
+HANDLERS = {
+    "probe_media": "analysis:handle_probe_media",
+    "analyze_video": "analysis:handle_analyze_video",
+    "analyze_audio": "analysis:handle_analyze_audio",
+    "sample_frames": "analysis:handle_sample_frames",
+    "align_audio": "analysis:handle_align_audio",
+    "render_filmstrip": "analysis:handle_render_filmstrip",
+    "create_composition": "project:handle_create_composition",
+    "edit_composition": "project:handle_edit_composition",
+    "validate_composition": "project:handle_validate_composition",
+    "render_composition": "project:handle_render_composition",
+    "render_frames": "project:handle_render_frames",
+    "render_status": "project:handle_render_status",
+    "cancel_render": "project:handle_cancel_render",
+    "edit_video": "quickops:handle_edit_video",
+    "track_object": "track:handle_track_object",
+    "render_motion_clip": "motion:handle_render_motion_clip",
+    "render_still": "motion:handle_render_still",
+}
+
+
+def tool_handler(name: str):
+    """The handler of a tool by its name, or None for a name no tool has."""
+    target = HANDLERS.get(name)
+    if target is None:
+        return None
+    module, function = target.split(":")
+    return getattr(importlib.import_module(module), function)
+
+
 @mcp_server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     # A background job this call starts keeps the call's record.
     begin_call()
-    handlers = {}
-    # Lazy-load handlers to keep startup fast (librosa/cv2 imports are heavy).
-    if name in ("probe_media", "analyze_video", "analyze_audio", "sample_frames",
-                "align_audio", "render_filmstrip"):
-        import analysis
-        handlers = {
-            "render_filmstrip": analysis.handle_render_filmstrip,
-            "probe_media": analysis.handle_probe_media,
-            "analyze_video": analysis.handle_analyze_video,
-            "analyze_audio": analysis.handle_analyze_audio,
-            "sample_frames": analysis.handle_sample_frames,
-            "align_audio": analysis.handle_align_audio,
-        }
-    elif name in ("create_composition", "edit_composition",
-                  "validate_composition", "render_composition", "render_frames",
-                  "render_status", "cancel_render"):
-        import project
-        handlers = {
-            "render_status": project.handle_render_status,
-            "cancel_render": project.handle_cancel_render,
-            "create_composition": project.handle_create_composition,
-            "edit_composition": project.handle_edit_composition,
-            "validate_composition": project.handle_validate_composition,
-            "render_composition": project.handle_render_composition,
-            "render_frames": project.handle_render_frames,
-        }
-    elif name == "edit_video":
-        from quickops import handle_edit_video
-        handlers = {"edit_video": handle_edit_video}
-    elif name == "track_object":
-        from track import handle_track_object
-        handlers = {"track_object": handle_track_object}
-    elif name == "render_motion_clip":
-        from motion import handle_render_motion_clip
-        handlers = {"render_motion_clip": handle_render_motion_clip}
-    elif name == "render_still":
-        from motion import handle_render_still
-        handlers = {"render_still": handle_render_still}
-
-    handler = handlers.get(name)
+    handler = tool_handler(name)
     if not handler:
         return [TextContent(type="text", text=f"Unknown tool: {name}")]
     try:
@@ -780,15 +814,17 @@ async def handle_sse(request):
         )
 
 
-async def mcp_asgi_app(scope, receive, send):
+def mcp_asgi_app(session_manager: StreamableHTTPSessionManager):
     """Streamable HTTP ASGI app for Codex CLI and modern MCP clients."""
-    if scope["type"] == "http":
-        from starlette.requests import Request
-        request = Request(scope, receive, send)
-        session_id = request.query_params.get("session_id", "")
-        set_request_context(session_id, request.headers.get("authorization", ""))
-        logger.info(f"MCP request: session_id={session_id[:8] if session_id else '(none)'}...")
-    await session_manager.handle_request(scope, receive, send)
+    async def app(scope, receive, send):
+        if scope["type"] == "http":
+            from starlette.requests import Request
+            request = Request(scope, receive, send)
+            session_id = request.query_params.get("session_id", "")
+            set_request_context(session_id, request.headers.get("authorization", ""))
+            logger.info(f"MCP request: session_id={session_id[:8] if session_id else '(none)'}...")
+        await session_manager.handle_request(scope, receive, send)
+    return app
 
 
 async def handle_health(request):
@@ -802,22 +838,29 @@ async def handle_busy(request):
     return JSONResponse({"busy": jobs.busy()})
 
 
-@asynccontextmanager
-async def lifespan(app):
-    async with session_manager.run():
-        yield
+def make_app() -> Starlette:
+    """The tool's web app, with a session manager of its own: a manager
+    runs once, so a second app (a test's) needs its own."""
+    session_manager = StreamableHTTPSessionManager(app=mcp_server, stateless=True)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with session_manager.run():
+            yield
+
+    return Starlette(
+        routes=[
+            Route("/sse", endpoint=handle_sse),
+            Mount("/messages/", app=sse.handle_post_message),
+            Mount("/mcp", app=mcp_asgi_app(session_manager)),
+            Route("/health", endpoint=handle_health),
+            Route("/busy", endpoint=handle_busy),
+        ],
+        lifespan=lifespan,
+    )
 
 
-starlette_app = Starlette(
-    routes=[
-        Route("/sse", endpoint=handle_sse),
-        Mount("/messages/", app=sse.handle_post_message),
-        Mount("/mcp", app=mcp_asgi_app),
-        Route("/health", endpoint=handle_health),
-        Route("/busy", endpoint=handle_busy),
-    ],
-    lifespan=lifespan,
-)
+starlette_app = make_app()
 
 if __name__ == "__main__":
     fix_write_root()

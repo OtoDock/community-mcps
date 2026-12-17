@@ -1,6 +1,7 @@
 """Test bootstrap: import the flat modules, point fftools at a usable ffmpeg,
 and bake the built-in looks into a tmp dir before color.py is imported."""
 
+import atexit
 import os
 import shutil
 import sys
@@ -22,6 +23,11 @@ HAVE_FFMPEG = Path(_ffmpeg).exists() and Path(_ffprobe).exists()
 
 _looks_dir = Path(tempfile.mkdtemp(prefix="vt-looks-"))
 os.environ["VIDEO_TOOLS_LOOKS_DIR"] = str(_looks_dir)
+# The tool's state volume (records, the speed history): a folder of the suite's own.
+os.environ["VIDEO_TOOLS_STATE_DIR"] = tempfile.mkdtemp(prefix="vt-state-")
+# Each run's folders go with it: the looks alone are 7.5 MB a run.
+for _folder in (str(_looks_dir), os.environ["VIDEO_TOOLS_STATE_DIR"]):
+    atexit.register(shutil.rmtree, _folder, True)
 
 import color  # noqa: E402  (env must be set first)
 

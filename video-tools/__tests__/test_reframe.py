@@ -116,3 +116,33 @@ def test_smart_reframe_end_to_end(two_shot, monkeypatch, tmp_path):
             assert abs(cx - 101) < 25, f"subject off-center at t={t}: {cx}"
     finally:
         cap.release()
+
+
+def test_a_stop_set_before_the_passes_ends_them_before_a_frame(two_shot, monkeypatch):
+    import scenedetect
+
+    import analysis
+    from shared import Stop, Stopped
+    seen = []
+    monkeypatch.setattr(reframe, "detect_faces_bgr", lambda f, detector=None: seen.append(1) or [])
+    stop = Stop()
+    stop.set()
+    with pytest.raises(Stopped):
+        reframe.plan_segments(str(two_shot), [(0.0, 6.0)], 202, 360, 640, 360, stop=stop)
+    assert not seen
+
+    # The library clears its own stop as detection starts: the frames hold it.
+    reads = []
+    real_open = scenedetect.open_video
+
+    def counting(name, *args, **kwargs):
+        video = real_open(name, *args, **kwargs)
+        read = video.read
+        video.read = lambda *a, **kw: reads.append(1) or read(*a, **kw)
+        return video
+    monkeypatch.setattr(scenedetect, "open_video", counting)
+    with pytest.raises(Stopped):
+        analysis._detect_shots(str(two_shot), 27.0, stop=stop)
+    assert not reads
+    analysis._detect_shots(str(two_shot), 27.0, stop=Stop())
+    assert len(reads) > 100                     # unstopped, it reads the 180 frames

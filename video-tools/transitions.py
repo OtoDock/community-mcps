@@ -28,7 +28,10 @@ PRESETS = ("whip_pan", "zoom_punch", "flash_cut", "glitch", "spin", "shake",
 # can't key chroma on luma, and per-channel RGB thresholds separate on
 # saturated areas → purple/orange casts, seen on real footage. The
 # maskedmerge mask converts gray→gbrp, so every channel wipes together.)
-XFADE_PRESETS = ("whip_left", "whip_right", "luma_wipe")
+XFADE_PRESETS = ("whip_left", "whip_right", "luma_wipe", "defocus")
+# defocus: a crossfade while the outgoing shot blurs out and the incoming one
+# comes into focus, the blur stepped over the whole overlap.
+DEFOCUS_STEPS = 6
 
 
 def is_preset(name) -> bool:
@@ -86,6 +89,12 @@ def _whip_expr(direction: str) -> str:
     return f"(1-{mix})*{a}+{mix}*{b}"
 
 
+# Our names whose ffmpeg xfade differs: ``dissolve`` is the crossfade people
+# mean by the word, and ffmpeg's own ``dissolve`` (random pixels switching)
+# is ``pixel_dissolve``.
+XFADE_NAMES = {"dissolve": "fade", "pixel_dissolve": "dissolve", "defocus": "fade"}
+
+
 def xfade_option(ttype: str, tdur: float, offset: float) -> str:
     """The fold's xfade filter string for a transition type — plain xfade
     names pass through; whips become the wrap-around custom expr (the
@@ -96,7 +105,7 @@ def xfade_option(ttype: str, tdur: float, offset: float) -> str:
         expr = _whip_expr("left" if ttype == "whip_left" else "right")
         return (f"xfade=transition=custom:expr='{expr}'"
                 f":duration={_f(tdur)}:offset={_f(offset)}")
-    return (f"xfade=transition={ttype}:duration={_f(tdur)}"
+    return (f"xfade=transition={XFADE_NAMES.get(ttype, ttype)}:duration={_f(tdur)}"
             f":offset={_f(offset)}")
 
 
@@ -170,6 +179,20 @@ def _flash_sign(opts: dict | None) -> float:
     return 1.0 if (opts or {}).get("flash") == "white" else -1.0
 
 
+def _defocus(d: float, h: int, *, rising: bool, t0: float) -> list[str]:
+    """A blur stepped over the overlap ``[t0, t0 + d]``, eased: rising on the
+    outgoing clip, falling on the incoming one, to a sigma of 2% of the
+    frame's height."""
+    peak = max(1.0, 0.02 * h)
+    step = d / DEFOCUS_STEPS
+    out = []
+    for i in range(DEFOCUS_STEPS):
+        k = (i + 1) / DEFOCUS_STEPS if rising else (DEFOCUS_STEPS - i) / DEFOCUS_STEPS
+        out.append(f"gblur=sigma={_f(round(peak * k * k, 2))}"
+                   f":enable='between(t,{_f(t0 + i * step)},{_f(t0 + (i + 1) * step)})'")
+    return out
+
+
 def head_filters(preset: str, d: float, w: int, h: int, fps: float,
                  opts: dict | None = None) -> list[str]:
     """Treatment on the INCOMING clip, clip-local window starting at t=0."""
@@ -188,6 +211,8 @@ def head_filters(preset: str, d: float, w: int, h: int, fps: float,
                 for i, r in enumerate((18, 11, 5))]
     if preset == "luma_wipe":
         return []  # the reveal is entirely in the xfade core
+    if preset == "defocus":
+        return _defocus(d, h, rising=False, t0=0.0)
     if preset == "zoom_punch":
         z = f"if(lt({t},{_f(half)}),1+0.25*pow(1-{t}/{_f(half)},2),1)"
         return [_zoompan(z, w, h, fps),
@@ -252,6 +277,8 @@ def tail_filters(preset: str, d: float, w: int, h: int, fps: float,
                 for i, r in enumerate((5, 11, 18))]
     if preset == "luma_wipe":
         return []
+    if preset == "defocus":
+        return _defocus(d, h, rising=True, t0=max(0.0, clip_dur - d))
     if preset == "zoom_punch":
         z = f"if(gte({t},{_f(t0)}),1+0.18*pow(({t}-{_f(t0)})/{_f(half)},2),1)"
         return [_zoompan(z, w, h, fps)]

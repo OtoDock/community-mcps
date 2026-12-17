@@ -8,6 +8,14 @@ the final full-speed watch.
 
 ## The workflow (always in this order)
 
+0. **A project file for a big video.** A video of more than a few clips,
+   or one that will take more than one round, gets a project file beside
+   its composition (`<name>.project.md`): the sources and what each holds,
+   the delivery (size, length, platform), the person's asks round by round,
+   the decisions and why, and what comes next. Pin it to the chat's Dock
+   with `pin_file` when you have it, and update it at the end of every
+   round. After a compaction, read it before anything else: it is what the
+   chat remembers.
 1. **Analyze every source once.**
    - `analyze_video` on each footage file → shot list + contact sheet. This
      is your visual index; refer to shots by timestamp from here on.
@@ -90,7 +98,9 @@ IVF. A playlist or a list of other files (HLS, DASH, concat) is never read.
   the next scene through the brightest shapes of the outgoing frame — an
   organic, mask-like reveal with no mask asset; end the outgoing shot on
   a clear bright subject (sky, wake, window) for the "grows out of the
-  object" effect.
+  object" effect. `defocus` (overlap) is a focus pull between two shots:
+  the outgoing one blurs out as the next comes into focus, 0.6–1.5s, for a
+  calm change of place or a dream-like beat.
 - **Every transition takes a `duration`** — pacing is the knob: social =
   fast (0.2–0.4s presets), filmic = slow (`dissolve` or `fadeblack`/
   `fadewhite` at 1.5–3s reads as cinema; `fade` IS the standard
@@ -138,10 +148,11 @@ IVF. A playlist or a list of other files (HLS, DASH, concat) is never read.
   `mode: "dynamic"` asks for the leveller on purpose (raw interview
   audio you have not otherwise treated). A constant-level source (LRA
   0.0) always trips the dynamic branch in auto mode — use `linear`.
-- **True peak after the codec.** The ceiling is met on the PCM bus; AAC
-  then adds up to ~1 dB of overshoot (−1.5 lands at about −0.7 dBTP).
-  For a strict delivered ceiling set `true_peak` 1 dB lower and read the
-  delivered line.
+- **True peak after the codec.** The ceiling is met on the PCM bus, and
+  AAC can pass it. A final measures its encoded audio and, when it passed
+  the ceiling, encodes it once more turned down by the excess; the answer
+  says so in a warning. Set `true_peak` to the ceiling you deliver to and
+  read the delivered line.
 - **Gain automation and fades, no splitting.** `gain_keyframes: [{t: 0,
   gain_db: -6}, {t: 12, gain_db: -18}, {t: 14, gain_db: -18}, {t: 40,
   gain_db: -6}]` on a music (or base) clip dips and returns in one clip
@@ -253,13 +264,17 @@ IVF. A playlist or a list of other files (HLS, DASH, concat) is never read.
   clip: realtime into the action, easing down into slow motion right at
   the peak moment. Reverse (`from` slow, `to` fast) accelerates OUT of a
   moment. It replaces `speed` — never set both.
+- A curve with several speeds takes points: `speed_ramp: {"points": [[0,
+  1.0], [1.2, 0.25], [2.0, 0.25], [2.6, 1.5]]}`, each `[t, speed]` with t
+  in source seconds from the clip's `in`. Realtime, a slow hold on the hit,
+  then a fast exit.
 - The full recipe: `speed_ramp` + `interpolate: "flow"` + `motion_blur:
   0.4` + `mute: true` with music over it. Ramped audio steps through
   tempo changes segment by segment — always mute below ~0.5×.
 - How it works (and what that means for you): the ramp compiles to 6
-  constant-speed segments over the source span. Curves are sampled in
-  SOURCE time, so the slow end occupies most of the output. A transition
-  on a ramped clip only has the edge segment (~1/6 of the source span) to
+  constant-speed segments over the source span (a ramp of points to 6 to
+  24). Curves are sampled in SOURCE time, so the slow end occupies most of
+  the output. A transition on a ramped clip only has the edge segment to
   play in — the validator checks the room, but keep transitions into
   ramps short (0.2–0.4 s) regardless.
 - Not combinable with `transform.keyframes` (Ken Burns) or `color.match`
@@ -480,10 +495,17 @@ convert it in a composition.
   memory says so: render a shorter part, or ask an admin for more memory.
 - **A long render in the background.** `render_composition` with
   `background=true` checks the composition, starts the render and answers
-  at once with a `job_id`. Ask `render_status(job_id)` for its percent and,
-  when it is done, its report; `cancel_render(job_id)` stops it. An app's
-  Export button works this way, since a button's call waits a minute at
-  most. The output takes its name only when the render succeeded.
+  at once with a `job_id` and `expected_s`, the seconds it expects to take.
+  Ask `render_status(job_id)` for its percent, its step and the time left,
+  and when it is done its report; `cancel_render(job_id)` stops it. A
+  render's record outlives the tool's restarts, and `render_status` also
+  takes the `output_path`. An app's Export button works this way, since a
+  button's call waits a minute at most. The output takes its name only
+  when the render succeeded.
+- **Waiting for it.** Never poll and never sleep in a loop. Set one
+  `schedule_continuation` at about `expected_s` plus a fifth, say when you
+  expect it, and end your turn. At the wake, ask `render_status` once: done,
+  show it; still running, set one more wake at its `seconds_left`.
 - **Thumbnails for a timeline.** `render_filmstrip(path, count, height)`
   writes one small picture of `count` frames side by side and answers each
   frame's time. For one clip of a timeline pass its `start` and `end`

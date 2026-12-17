@@ -18,7 +18,6 @@ D overlaps the incoming clip D seconds into its predecessor, so the xfade
 `offset` is exactly the incoming clip's timeline start.
 """
 
-import math
 from dataclasses import dataclass, field
 
 import audiofx as audiofx_mod
@@ -29,7 +28,8 @@ import slowmo as slowmo_mod
 import speedramp as speedramp_mod
 import stab as stab_mod
 import transitions as transitions_mod
-from fftools import _f, atempo_chain, ff_color, frame_bytes_per_pixel, render_threads
+from edit.keyframes import keyframe_pos_points, piecewise, zoompan_filter
+from fftools import _f, atempo_chain, ff_color, render_threads
 
 _AUDIO_NORM = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
@@ -106,61 +106,6 @@ class _GraphBuilder:
 
     def graph(self) -> str:
         return ";\n".join(self.chains)
-
-
-def piecewise(points: list[tuple[float, float]], var: str) -> str:
-    """Clamped piecewise-linear ffmpeg expression over ``var``.
-
-    [(0, 1.0), (4, 1.2)] → holds 1.0 before t=0, lerps to 1.2 at t=4,
-    holds after. Single point → constant. The result contains commas, so
-    the CALLER must embed it inside a single-quoted option value
-    (x='…') — quoted values need no comma escaping.
-    """
-    if not points:
-        raise comp_mod.CompositionError("piecewise needs at least one point")
-    if len(points) == 1:
-        return _f(points[0][1])
-    expr = _f(points[-1][1])
-    for i in range(len(points) - 2, -1, -1):
-        t0, v0 = points[i]
-        t1, v1 = points[i + 1]
-        seg = (f"{_f(v0)}+({_f(v1)}-{_f(v0)})*"
-               f"({var}-{_f(t0)})/({_f(t1 - t0)})")
-        expr = f"if(lt({var},{_f(t1)}),{seg},{expr})"
-    return f"if(lt({var},{_f(points[0][0])}),{_f(points[0][1])},{expr})"
-
-
-def _keyframe_points(kfs: list[dict], prop: str) -> list[tuple[float, float]] | None:
-    if not any(prop in kf for kf in kfs):
-        return None
-    return [(float(kf["t"]), float(kf[prop])) for kf in kfs]
-
-
-def _keyframe_pos_points(kfs: list[dict]) -> tuple[list, list] | None:
-    if not any("pos" in kf for kf in kfs):
-        return None
-    xs = [(float(kf["t"]), float(kf["pos"][0])) for kf in kfs]
-    ys = [(float(kf["t"]), float(kf["pos"][1])) for kf in kfs]
-    return xs, ys
-
-
-def _zoompan_filter(kfs: list[dict], w: int, h: int, fps: float) -> str:
-    """Ken Burns on a base clip: animated zoom/pan via zoompan, applied to
-    the already-fitted canvas. Positions are output-pixel offsets of the
-    content center from the canvas center (divided by zoom → input space)."""
-    t_var = f"(on/{_f(fps)})"
-    scale_pts = _keyframe_points(kfs, "scale")
-    z_expr = piecewise(scale_pts, t_var) if scale_pts else "1"
-    pos_pts = _keyframe_pos_points(kfs)
-    if pos_pts:
-        px = piecewise(pos_pts[0], t_var)
-        py = piecewise(pos_pts[1], t_var)
-    else:
-        px = py = "0"
-    x_expr = f"(iw-iw/zoom)/2-({px})/zoom"
-    y_expr = f"(ih-ih/zoom)/2-({py})/zoom"
-    return (f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}'"
-            f":d=1:s={w}x{h}:fps={_f(fps)}")
 
 
 _EFFECT_FILTERS = {
@@ -368,7 +313,7 @@ def _match_filters(clip: dict) -> list[str]:
     return []
 
 
-def _clip_span(clip: dict, media_info: dict) -> tuple[float, float, float]:
+def clip_span(clip: dict, media_info: dict) -> tuple[float, float, float]:
     """(in, out, source_span) for a media clip, resolving a missing 'out'."""
     cin = float(clip.get("in", 0.0))
     cout = clip.get("out")
@@ -387,7 +332,7 @@ def _duration_pin(clip: dict, media_info: dict, fps: float) -> list[str]:
     long against the video. Found live: a 6-segment VFR ramp came out
     0.8 s short of compute_timeline. The trailing fps= re-stamps the CFR
     rate metadata the trim clears — xfade rejects a rate-less input."""
-    dur = (_clip_span(clip, media_info)[2]) / float(clip.get("speed", 1.0))
+    dur = (clip_span(clip, media_info)[2]) / float(clip.get("speed", 1.0))
     return ["tpad=stop=-1:stop_mode=clone", f"trim=end={_f(dur)}",
             f"fps={_f(fps)}"]
 
@@ -425,7 +370,7 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
     tr = clip.get("transform") or {}
     kfs = tr.get("keyframes")
     if kfs:
-        motion = [_zoompan_filter(kfs, w, h, fps)]
+        motion = [zoompan_filter(kfs, w, h, fps)]
     else:
         motion = _zoom_filters(float(tr.get("scale", 1.0)),
                                float((tr.get("pos") or [0, 0])[0]),
@@ -487,7 +432,7 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
         idx = g.media_input(slomo["src"])
         filters = ["setpts=PTS-STARTPTS"]
     else:
-        cin, cout, _ = _clip_span(clip, media_info)
+        cin, cout, _ = clip_span(clip, media_info)
         # A windowed sub-clip carries _seek (window_pruned): the input is
         # opened with -ss, so its timestamps are rebased — the trim must
         # subtract the same amount or it would skip past the whole piece.
@@ -544,7 +489,7 @@ def _base_audio_chain(g: _GraphBuilder, clip: dict, media_info: dict,
             [f"atrim=0:{_f(timeline_dur)}", "asetpts=PTS-STARTPTS",
              _AUDIO_NORM, "asettb=AVTB"], out)
 
-    cin, cout, _ = _clip_span(clip, media_info)
+    cin, cout, _ = clip_span(clip, media_info)
     speed = float(clip.get("speed", 1.0))
     # The time_range slice path compiles pruned comps with audio, so a
     # sub-clip's -ss rebase applies to its audio trim too (same shared
@@ -715,7 +660,7 @@ def _overlay_chain(g: _GraphBuilder, clip: dict, media_info: dict,
     fade_out = float(clip.get("fade_out", 0.0))
 
     if kind == "media":
-        cin, cout, span = _clip_span(clip, media_info)
+        cin, cout, span = clip_span(clip, media_info)
         dur = span / speed
         slomo = clip.get("_slomo")
         if slomo:
@@ -791,7 +736,7 @@ def _overlay_chain(g: _GraphBuilder, clip: dict, media_info: dict,
     out = g.label("ov")
     g.chain(src, filters + post, out)
 
-    pos_pts = _keyframe_pos_points(kfs) if kfs else None
+    pos_pts = keyframe_pos_points(kfs) if kfs else None
     if pos_pts:
         local = f"(t-{_f(start)})"
         x_opt = f"x='(W-w)/2+({piecewise(pos_pts[0], local)})'"
@@ -859,6 +804,7 @@ def compile_render(
     streams: str = "av",
     crf: int | None = None,
     captions_fontsdir: str | None = None,
+    decoder_threads: int | None = None,
 ) -> RenderPlan:
     """Compile a resolved composition into a RenderPlan.
 
@@ -870,6 +816,8 @@ def compile_render(
     "a" audio-only (the loudnorm measurement pass — skips all frame decode).
     ``crf``: override the mode's default x264 CRF (final 18, preview 27) —
     the size knob for web deliverables (e.g. 28 for a ≤20 MB site MP4).
+    ``decoder_threads``: each input's decoder threads, below
+    ``render_threads`` for a window that cannot split under its budget.
     """
     luts = luts or {}
     proj = comp["project"]
@@ -906,7 +854,7 @@ def compile_render(
     base_entries = timeline["base"]
 
     threads = render_threads()
-    g = _GraphBuilder(media_info, threads)
+    g = _GraphBuilder(media_info, decoder_threads or threads)
     base_clips = comp_mod.base_track(comp)["clips"]
 
     want_v = "v" in streams
@@ -963,8 +911,11 @@ def compile_render(
             tail.append(captions_mod.ass_filter(captions_ass, captions_fontsdir))
         tail += ["format=yuv420p", color_mod.OUTPUT_PIN]
         if time_range:
+            # In whole frames, half-open: the composited stream starts at the
+            # timeline's frame 0, so frame numbers are exact where seconds
+            # can round onto the end frame.
             t0, t1 = time_range
-            tail.append(f"trim=start={_f(t0)}:end={_f(t1)}")
+            tail.append(f"trim=start_frame={round(t0 * fps)}:end_frame={round(t1 * fps)}")
             tail.append("setpts=PTS-STARTPTS")
             # trim clears the CFR rate metadata; without a re-pin the CLI
             # falls back to 25 fps at the sink and silently resamples the
@@ -1092,361 +1043,3 @@ def compile_render(
         fps=fps,
         loudnorm=loudnorm_cfg,
     )
-
-
-# ---------------------------------------------------------------------------
-# Low-RAM windowed rendering (pure planning helpers)
-# ---------------------------------------------------------------------------
-#
-# ffmpeg runs the whole composition as ONE filtergraph, and its scheduler
-# lets decoded frames pile up in unbounded filtergraph queues at the
-# fold/overlay junctions — peak RSS ≈ every decoded SOURCE frame of the
-# render window at once (measured: a 70 s 1080p timeline
-# buffered ~12.7 GB and OOM-killed a 15 GB host; a 72 s toy comp buffered
-# exactly timeline × fps × frame_size, and a 6 s time_range slice cost the
-# same as the full render because nothing was pruned). The fix: render the
-# timeline in windows split at bare cuts, compiling each window from a
-# window-pruned sub-composition so far-away media is never even opened.
-
-
-# Sub-clip pruning: real footage kept around the window on each side (covers
-# transition styling, motion-blur tmix warm-up and boundary rounding), and
-# the input -ss preroll before the sub-clip's in-point (input seeking is
-# decode-accurate; the preroll only cushions demuxer edge cases).
-SUBCLIP_PAD = 0.5
-SEEK_PREROLL = 1.0
-# A side is only trimmed when it saves a worthwhile stretch of decode —
-# sub-second slivers would add fill churn for nothing.
-MIN_TRIM = 2.0
-
-
-def _subclip_eligible(clip: dict) -> bool:
-    """Sub-clip trimming must not change output or reset stateful chains:
-    only plain real-time media clips qualify. Everything else keeps the
-    whole-clip decode (still RAM-safe — a single live branch streams — just
-    not decode-pruned): speed/interpolate chains retime from the clip head,
-    _slomo mezzanines and _stab .trf files index SOURCE frames from 0,
-    _match ramps and transform keyframes run on clip-local time."""
-    return (comp_mod.clip_source_kind(clip) == "media"
-            and float(clip.get("speed", 1.0)) == 1.0
-            and not clip.get("speed_ramp")
-            and not clip.get("interpolate")
-            and not clip.get("_slomo")
-            and not clip.get("_stab")
-            and not clip.get("_match")
-            and not (clip.get("transform") or {}).get("keyframes"))
-
-
-def window_pruned(comp: dict, media_info: dict, t0: float, t1: float,
-                  pad: float = 0.0) -> dict:
-    """Sub-composition that renders [t0, t1] only: base clips that cannot
-    contribute frames to the (padded) window become solid-color fills of
-    IDENTICAL duration — timeline math, fold structure and every transition
-    offset stay bit-identical, the substituted spans are trimmed away —
-    and overlays outside the window are dropped. Duration identity holds in
-    FRAMES, not just seconds, only because the fill chain pins its frame
-    count to the media rounding (see _base_video_chain) — do not relax that
-    pin. A plain media clip that
-    only PARTIALLY overlaps the window is reduced to fill + sub-clip
-    (+ fill) with the same total duration: the sub-clip advances its
-    in-point onto the window (input -ss via _seek), so a long continuous
-    source never decodes beyond the window it is rendered in. Audio clips
-    stay: audio frames are never the memory problem, and pruning them
-    would change the loudnorm/duck mix."""
-    import copy
-
-    out = copy.deepcopy(comp)
-    entries = comp_mod.compute_timeline(out, media_info)["base"]
-    bg = out["project"].get("background", "#000000")
-    fps = float(out["project"].get("fps", 30))
-    lo, hi = t0 - pad, t1 + pad
-    clips = comp_mod.base_track(out)["clips"]
-    new_clips: list[dict] = []
-    for i, clip in enumerate(clips):
-        e = entries[i]
-        if not (e["end"] > lo and e["start"] < hi):
-            # transition_in rides along: it drives the fold's xfade offsets
-            # and the tail styling of the PREVIOUS clip (_preset_fx) —
-            # dropping it would change kept clips.
-            fill = {"fill": bg, "duration": e["duration"]}
-            if clip.get("transition_in") is not None:
-                fill["transition_in"] = copy.deepcopy(clip["transition_in"])
-            new_clips.append(fill)
-            continue
-        # Timeline seconds of this clip outside the padded window, snapped
-        # DOWN to the frame grid so the kept footage always covers the
-        # window. Each side trims independently and only when it saves a
-        # worthwhile stretch of decode; durations are computed as exact
-        # differences so the pieces always sum to the original entry.
-        lead = max(0.0, lo - SUBCLIP_PAD - e["start"])
-        lead = math.floor(lead * fps) / fps
-        tail = max(0.0, e["end"] - (hi + SUBCLIP_PAD))
-        tail = math.floor(tail * fps) / fps
-        if lead < MIN_TRIM:
-            lead = 0.0
-        if tail < MIN_TRIM:
-            tail = 0.0
-        if (lead == 0.0 and tail == 0.0) or not _subclip_eligible(clip):
-            new_clips.append(clip)
-            continue
-        cin, cout, _ = _clip_span(clip, media_info)
-        # lead/tail are TIMELINE seconds; in/out are SOURCE seconds. They
-        # only coincide because _subclip_eligible pins speed to 1.0 — the
-        # explicit factor keeps this correct if that guard is ever relaxed.
-        clip_speed = float(clip.get("speed", 1.0))
-        sub = copy.deepcopy(clip)
-        if lead:
-            fill = {"fill": bg, "duration": lead}
-            if clip.get("transition_in") is not None:
-                fill["transition_in"] = copy.deepcopy(clip["transition_in"])
-                sub.pop("transition_in", None)
-            new_clips.append(fill)
-            sub["in"] = cin + lead * clip_speed
-            sub["_seek"] = max(0.0, sub["in"] - SEEK_PREROLL)
-        sub["out"] = cout - tail * clip_speed if tail else cout
-        new_clips.append(sub)
-        if tail:
-            new_clips.append({"fill": bg, "duration": tail})
-    comp_mod.base_track(out)["clips"] = new_clips
-    for track in out.get("tracks", []):
-        if track.get("kind") != "overlay":
-            continue
-        track["clips"] = [
-            c for c in track["clips"]
-            if float(c.get("start", 0.0)) < hi
-            and float(c.get("start", 0.0)) + comp_mod.clip_duration(c, media_info) > lo
-        ]
-    return out
-
-
-def bare_cut_points(comp: dict, media_info: dict) -> list[float]:
-    """Timeline times where the base track can split without touching a
-    join: TRUE hard cuts only. Any transition_in besides a plain cut
-    disqualifies — xfades overlap the boundary, and preset cuts style the
-    outgoing tail across it."""
-    clips = comp_mod.base_track(comp).get("clips", [])
-    entries = comp_mod.compute_timeline(comp, media_info)["base"]
-    return [
-        entries[i]["start"] for i in range(1, len(clips))
-        if not clips[i].get("transition_in")
-        or clips[i]["transition_in"].get("type", "cut") == "cut"
-    ]
-
-
-# The frames a decoder keeps besides one per thread (references in flight),
-# and x264's own at the final preset (lookahead 50, B-frames 3, references 5).
-_DECODER_REFS = 4
-_X264_FRAMES = 58
-
-
-def estimate_window_bytes(comp: dict, media_info: dict,
-                          t0: float, t1: float) -> float:
-    """Worst-case decoded-frame bytes ffmpeg buffers while rendering
-    [t0, t1): the window's base frames at SOURCE resolution and rate (the
-    pile sits before the canvas scale; a speeded or non-prunable clip
-    decodes its source span, not its timeline overlap) plus every
-    overlapping overlay's in-window overlap in rgba. A deliberate
-    over-estimate — the cost of an extra segment split is a few seconds of
-    re-opened inputs, the cost of an under-estimate is an OOM-killed
-    host."""
-    proj = comp["project"]
-    fps = float(proj.get("fps", 30))
-
-    def src_pixels(clip: dict) -> int:
-        mi = media_info.get(clip.get("src") or clip.get("image")) or {}
-        return (int(mi.get("width") or proj["width"])
-                * int(mi.get("height") or proj["height"]))
-
-    def src_bpp(clip: dict) -> float:
-        mi = media_info.get(clip.get("src") or clip.get("image")) or {}
-        return frame_bytes_per_pixel(mi.get("pix_fmt"))
-
-    def src_frame(clip: dict) -> float:
-        """One decoded frame of the clip's source, at its real size."""
-        return src_pixels(clip) * src_bpp(clip)
-
-    canvas = int(proj["width"]) * int(proj["height"])
-    total = 0.0
-    opened: list[dict] = []
-    entries = comp_mod.compute_timeline(comp, media_info)["base"]
-    clips = comp_mod.base_track(comp).get("clips", [])
-    for e, clip in zip(entries, clips):
-        overlap = min(e["end"], t1) - max(e["start"], t0)
-        if overlap <= 0 or comp_mod.clip_source_kind(clip) == "fill":
-            continue
-        opened.append(clip)
-        # Count SOURCE frames decoded, not timeline frames shown: the
-        # source's own fps (60fps footage on a 30fps timeline decodes 2×),
-        # and a speeded clip consumes `speed` source seconds per timeline
-        # second. Non-sub-clip-eligible clips decode their FULL source span
-        # in any window that touches them (frames drop only at the final
-        # tail trim), so their cost is span-shaped, not overlap-shaped.
-        mi = media_info.get(clip.get("src") or clip.get("image")) or {}
-        src_fps = float(mi.get("fps") or 0) or fps
-        if _subclip_eligible(clip):
-            decoded = overlap
-        else:
-            decoded = e["duration"] * float(clip.get("speed", 1.0))
-        total += decoded * src_fps * src_frame(clip)
-        # A transition holds both its inputs across its overlap, at the
-        # canvas size in the format it blends in (planar RGB for a whip).
-        trans = e.get("transition")
-        if trans:
-            tdur = float(trans.get("duration", 0.5))
-            held = min(e["start"] + tdur, t1) - max(e["start"], t0)
-            if held > 0:
-                blend = 3.0 if transitions_mod.needs_rgb(trans.get("type", "fade")) else 1.5
-                total += 2 * held * fps * canvas * blend
-    for track in comp.get("tracks", []):
-        if track.get("kind") != "overlay":
-            continue
-        for clip in track["clips"]:
-            start = float(clip.get("start", 0.0))
-            dur = comp_mod.clip_duration(clip, media_info)
-            overlap = min(start + dur, t1) - max(start, t0)
-            if overlap > 0:
-                # Deliberately the in-window OVERLAP, not the full clip:
-                # overlay frames stream through the compositor and drop at
-                # the window trim (FIFO footprint), and charging a long
-                # watermark's full span would mark every window over-budget
-                # (see test_estimate_overlay_clamped_to_window_overlap).
-                # The decode-from-0 cost of unpruned overlays is CPU, not
-                # buffered RAM.
-                total += overlap * fps * src_pixels(clip) * max(4.0, src_bpp(clip))
-                opened.append(clip)
-    # What the frames above leave out, measured on a 1080p render of four
-    # clips and three dissolves (peak 2,444 MB against 2,239 MB of frames):
-    # each open input's decoder holds about one frame per thread plus its
-    # references, and x264 at the final preset holds its lookahead (50), its
-    # B-frames (3), its references (5) and a frame per thread, all yuv420.
-    # The render passes this thread count to each decoder and to x264.
-    threads = render_threads()
-    for clip in opened:
-        total += (threads + _DECODER_REFS) * src_frame(clip)
-    total += (_X264_FRAMES + threads) * canvas * 1.5
-    return total
-
-
-# Synthetic split placement: windows never shrink below MIN_WINDOW (the
-# per-window ffmpeg spawn has fixed cost), a render never explodes past
-# MAX_SEGMENTS (backstop far above any real timeline), and no split lands
-# within GUARD of a transition's overlap (the blend needs real footage on
-# both sides — see _no_split_zones).
-MIN_WINDOW = 4.0
-MAX_SEGMENTS = 512
-SPLIT_GUARD = 0.5
-
-
-def _no_split_zones(comp: dict, media_info: dict) -> list[tuple[float, float]]:
-    """Timeline spans a window boundary must not land in: around every
-    non-cut join — xfades/wipes overlap the boundary and cut presets style
-    the frames on both sides of it."""
-    clips = comp_mod.base_track(comp).get("clips", [])
-    entries = comp_mod.compute_timeline(comp, media_info)["base"]
-    zones = []
-    for i in range(1, len(clips)):
-        tr = clips[i].get("transition_in")
-        if not tr or tr.get("type", "cut") == "cut":
-            continue
-        d = float(tr.get("duration", 0.3))
-        s = entries[i]["start"]
-        zones.append((s - d - SPLIT_GUARD, s + d + SPLIT_GUARD))
-    return zones
-
-
-def _synthetic_points(comp: dict, media_info: dict, a: float, b: float,
-                      budget_bytes: float, fps: float,
-                      zones: list[tuple[float, float]]) -> list[float]:
-    """Frame-grid split points inside the cut-less span [a, b] so each piece
-    fits the budget. Greedy forward walk with a bisection for the furthest
-    in-budget end; points that land in a no-split zone shift before it, or
-    past it when that would violate MIN_WINDOW (that window runs slightly
-    over budget — bounded by the zone width — rather than cutting through
-    a blend)."""
-    pts: list[float] = []
-    cur = a
-    while b - cur > 2 * MIN_WINDOW and len(pts) < MAX_SEGMENTS:
-        if estimate_window_bytes(comp, media_info, cur, b) <= budget_bytes:
-            break
-        lo_e, hi_e = cur + MIN_WINDOW, b
-        for _ in range(20):
-            mid = (lo_e + hi_e) / 2
-            if estimate_window_bytes(comp, media_info, cur, mid) <= budget_bytes:
-                lo_e = mid
-            else:
-                hi_e = mid
-        # Snap UP to the frame grid: ceil overshoots the budget by at most
-        # one frame per window (well inside the estimate's safety margin),
-        # while floor would shed a frame per window and drift every later
-        # boundary off the natural step.
-        p = math.ceil(lo_e * fps - 1e-6) / fps
-        for zs, ze in zones:
-            if zs < p < ze:
-                before = math.floor(zs * fps) / fps
-                p = before if before >= cur + MIN_WINDOW \
-                    else math.ceil(ze * fps) / fps
-                break
-        if p >= b - MIN_WINDOW:
-            # The furthest end in budget leaves a tail shorter than a
-            # window: split at the last grid point that still leaves one, so
-            # the head stays in budget (it ends before p) and the tail is the
-            # smallest a window may be. Giving up here warned on timelines
-            # that fit in two windows.
-            q = math.floor((b - MIN_WINDOW) * fps + 1e-6) / fps
-            for zs, ze in zones:
-                if zs < q < ze:
-                    q = math.floor(zs * fps) / fps
-                    break
-            if q >= cur + MIN_WINDOW - 1e-6:
-                pts.append(q)
-            break
-        if p <= cur + MIN_WINDOW - 1e-6:
-            break
-        pts.append(p)
-        cur = p
-    return pts
-
-
-def plan_segments(comp: dict, media_info: dict,
-                  budget_bytes: float) -> list[tuple[float, float]]:
-    """Split the timeline so no window's estimate exceeds the budget.
-    Returns [] when the whole timeline fits (single-pass render). Bare cuts
-    are the preferred (free) split points; a span between adjacent bare
-    cuts that alone exceeds the budget gains synthetic frame-grid points
-    inside it — window_pruned reduces the spanning clips to seekable
-    sub-clips, so any continuous source can window. Only a span whose
-    MIN_WINDOW-sized pieces still bust the budget stays over (pathological
-    resolutions — the renderer warns)."""
-    duration = comp_mod.compute_timeline(comp, media_info)["duration"]
-    if duration <= 0:
-        return []
-    if estimate_window_bytes(comp, media_info, 0.0, duration) <= budget_bytes:
-        return []
-    fps = float(comp["project"].get("fps", 30))
-    zones = _no_split_zones(comp, media_info)
-    cuts = [c for c in bare_cut_points(comp, media_info)
-            if 1e-6 < c < duration - 1e-6]
-    points: list[float] = []
-    prev_cut = 0.0
-    for c in [*cuts, duration]:
-        if (c - prev_cut > 2 * MIN_WINDOW
-                and estimate_window_bytes(comp, media_info, prev_cut, c)
-                > budget_bytes):
-            points.extend(_synthetic_points(
-                comp, media_info, prev_cut, c, budget_bytes, fps, zones))
-        if c < duration:
-            points.append(c)
-        prev_cut = c
-    segs: list[tuple[float, float]] = []
-    seg_start, prev = 0.0, None
-    for b in [*points, duration]:
-        if b <= seg_start + 1e-6:
-            continue
-        if (prev is not None
-                and estimate_window_bytes(comp, media_info, seg_start, b)
-                > budget_bytes):
-            segs.append((seg_start, prev))
-            seg_start = prev
-        prev = b
-    segs.append((seg_start, duration))
-    return segs if len(segs) > 1 else []

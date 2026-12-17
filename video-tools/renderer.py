@@ -11,6 +11,7 @@ import io
 import os
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,21 +22,26 @@ import composition as comp_mod
 import slowmo as slowmo_mod
 import speedramp as speedramp_mod
 import stab as stab_mod
-from compiler import (compile_render, estimate_window_bytes, plan_segments,
-                      window_pruned)
+from compiler import compile_render
 from fftools import (
     FFmpegError,
+    Peak,
     _f,
     audio_stream,
     media_duration,
+    memory_now,
     probe,
     render_budget_bytes,
+    render_threads,
     run_ffmpeg,
     stream_color,
     stream_fps,
+    tracking,
     video_stream,
 )
-from shared import LANDED_GONE, _notify_file_written, cleanup_partials, landed_size_mb, logger, private_copy, safe_kind
+from shared import (LANDED_GONE, _notify_file_written, cleanup_partials, landed_size_mb, logger, private_copy,
+                    safe_kind, safe_make_folder_of)
+from windows import SUBCLIP_PAD, estimate_window_bytes, plan_segments, spans_pruned, window_pruned
 
 PREVIEW_SHORT_SIDE = 540
 FRAMES_SHORT_SIDE = 480
@@ -45,10 +51,13 @@ FRAMES_SHORT_SIDE = 480
 PREVIEW_TIMEOUT_S = 1200
 FINAL_TIMEOUT_S = 3600
 
-# Pruning slack around a rendered window: must cover the longest transition
-# overlap plus preset edge styling so a clip that only contributes via a
-# join at the window edge is never replaced by a fill.
+# Pruning slack at a range's edges: it covers the longest transition overlap
+# plus preset edge styling, so a clip that only contributes via a join at
+# the edge is never replaced by a fill.
 WINDOW_PAD = 3.0
+# The claim of an audio-only pass or measure: its decoders hold small frames,
+# and it shares the gate with the video passes like any heavy run.
+AUDIO_CLAIM_BYTES = 128e6
 
 
 def default_output_path(comp_path: str, mode: str) -> str:
@@ -366,10 +375,11 @@ async def _prepare_slowmo(resolved: dict, media_info: dict,
                         f"{reused} reused from cache")})
 
 
-async def _prepare_match(resolved: dict, media_info: dict, tmp: Path) -> None:
+async def _prepare_match(resolved: dict, media_info: dict) -> None:
     """match_color pre-pass: sample target + reference frames (ffmpeg, in
     the RGB the chain's head tag implies), bake the quantile-curve .cube
-    LUT(s) into the render tmp dir, inject `_match` for the compiler. Ramp
+    LUT(s) into the tool's match cache (``colormatch.match_lut``, reused
+    across calls), inject `_match` for the compiler. Ramp
     mode bakes TWO LUTs (clip start matched to ramp_from's frame, clip end
     to ramp_to's) that the compiler dissolves between. Sampling reads the
     ORIGINAL source (stab/slow-mo don't move color), so ordering vs the
@@ -381,7 +391,6 @@ async def _prepare_match(resolved: dict, media_info: dict, tmp: Path) -> None:
         return color_mod.tag_filter(
             color_mod.head_tags(spec, mi.get("color"), mi.get("height")))
 
-    n = 0
     for track in resolved.get("tracks", []):
         if track.get("kind") != "video":
             continue
@@ -403,34 +412,24 @@ async def _prepare_match(resolved: dict, media_info: dict, tmp: Path) -> None:
                 rp, rt = colormatch.parse_ref(match["ref"])
                 tt = match.get("target_time")
                 tt = (cin + cout) / 2 if tt is None else float(tt)
-                cube = tmp / f"match{n}.cube"
-                await asyncio.to_thread(
-                    colormatch.generate_match_lut,
+                cube = await colormatch.match_lut(
                     src, colormatch.sample_window(tt, cin, hi),
-                    rp, colormatch.sample_window(rt, 0.0, rt + 0.15),
-                    str(cube), strength,
+                    rp, colormatch.sample_window(rt, 0.0, rt + 0.15), strength,
                     target_head=src_head, ref_head=head(rp))
-                clip["_match"] = {"cube": str(cube)}
+                clip["_match"] = {"cube": cube}
             else:
                 pa, ta = colormatch.parse_ref(match["ramp_from"])
                 pb, tb = colormatch.parse_ref(match["ramp_to"])
-                ca, cb = tmp / f"match{n}a.cube", tmp / f"match{n}b.cube"
-                await asyncio.to_thread(
-                    colormatch.generate_match_lut,
+                ca = await colormatch.match_lut(
                     src, colormatch.sample_window(cin + 0.05, cin, hi),
-                    pa, colormatch.sample_window(ta, 0.0, ta + 0.15),
-                    str(ca), strength,
+                    pa, colormatch.sample_window(ta, 0.0, ta + 0.15), strength,
                     target_head=src_head, ref_head=head(pa))
-                await asyncio.to_thread(
-                    colormatch.generate_match_lut,
+                cb = await colormatch.match_lut(
                     src, colormatch.sample_window(cout - 0.05, cin, hi),
-                    pb, colormatch.sample_window(tb, 0.0, tb + 0.15),
-                    str(cb), strength,
+                    pb, colormatch.sample_window(tb, 0.0, tb + 0.15), strength,
                     target_head=src_head, ref_head=head(pb))
                 duration = (cout - cin) / float(clip.get("speed", 1.0))
-                clip["_match"] = {"a": str(ca), "b": str(cb),
-                                  "duration": duration}
-            n += 1
+                clip["_match"] = {"a": ca, "b": cb, "duration": duration}
 
 
 def _input_args(inputs: list) -> list[str]:
@@ -461,7 +460,7 @@ async def _measure_loudnorm(resolved: dict, media_info: dict, cfg: dict,
         "-filter_complex_script", str(graph_file),
         "-map", f"[{plan.audio_label}]", "-f", "null", "-",
     ]
-    _, stderr = await run_ffmpeg(args, timeout=900, heavy=False)
+    _, stderr = await run_ffmpeg(args, timeout=900, claim=AUDIO_CLAIM_BYTES)
     meas = audiofx_mod.parse_loudnorm_json(stderr)
     if not meas:
         logger.warning("loudnorm pass 1 produced no measurement — falling back to single-pass")
@@ -488,14 +487,14 @@ def _apply_loudnorm(graph: str, ln: str | None, report: dict | None,
 
 
 async def _measure_delivered(path: str) -> dict | None:
-    """R128 numbers of the file that actually landed on disk — the codec
-    adds up to ~1 dB of true-peak overshoot above the PCM ceiling, so the
-    render report carries what a platform will measure, not the target."""
+    """R128 numbers of an encoded file's audio, as a platform will measure
+    them: the AAC codec adds 1 to 1.5 dB of true-peak overshoot above the
+    PCM ceiling, so the report carries what is delivered, not the target."""
     try:
         _, stderr = await run_ffmpeg(
             ["-i", path, "-vn", "-af",
              audiofx_mod.loudnorm_measure_filter(audiofx_mod.loudnorm_config(True)),
-             "-f", "null", "-"], timeout=600, heavy=False)
+             "-f", "null", "-"], timeout=600, claim=AUDIO_CLAIM_BYTES)
     except FFmpegError:
         return None
     meas = audiofx_mod.parse_loudnorm_json(stderr)
@@ -525,79 +524,93 @@ def _video_encode_args(encode_args: list[str]) -> list[str]:
     return out
 
 
-async def _render_segmented(resolved: dict, media_info: dict,
-                            issues: list[dict], *, mode: str, out: str,
-                            scale: float, tmp: Path,
-                            captions_ass: str | None, luts: dict[str, str],
-                            crf: int | None,
-                            segments: list[tuple[float, float]],
-                            captions_fontsdir: str | None = None,
-                            at=None, checkpoint=None, landing=None):
-    """Low-RAM render: the timeline renders in windows split at bare cuts,
-    each window compiled from a window-pruned sub-composition (far clips →
-    fills, far overlays dropped) so only that window's media is opened and
-    decoded, then the windows concat LOSSLESSLY (-c copy) and mux with the
-    audio. Audio renders in ONE cheap full-timeline pass — audio frames
+async def _render_audio(comp: dict, resolved: dict, media_info: dict, *, mode: str,
+                        span: tuple[float, float] | None, tmp: Path, issues: list[dict],
+                        steps: "Steps | None" = None) -> tuple[Path, dict | None, dict | None]:
+    """The render's audio, in one pass of its own over the span: audio frames
     are never the memory problem, and splitting the mix would break amix,
-    ducking and two-pass loudnorm semantics. Every window recomputes the
-    identical timeline, and frame pts partition exactly at the window edges
-    ONLY because fills are frame-count pinned to the media rounding
-    (trim=end_frame in _base_video_chain) and compute_timeline quantizes
-    durations to the frame grid — an unpinned color source emits ceil(d·fps)
-    frames, one more than media for off-grid durations, which drifted every
-    window head onto bare background (found on a real 52 s production
-    render, 2026-08). The concat is
-    frame-exact and cuts stay cuts. Returns the last window's RenderPlan
-    (canvas/fps are identical across windows)."""
-    aplan = compile_render(resolved, media_info, mode=mode, streams="a")
-    agraph = aplan.graph
-    ln_report = None
+    ducking and two-pass loudness. Loudness is measured over the whole
+    timeline (``resolved``), so a range sounds as it does in the full render.
+    A final's AAC is measured as it will be delivered; with loudness, past
+    the true-peak ceiling (the codec's overshoot), the pass runs once more
+    with the excess taken off. Returns the file, the loudness report and the
+    delivered numbers (a final only)."""
+    steps = steps or Steps({})
+    aplan = compile_render(comp, media_info, mode=mode, streams="a", time_range=span)
+    ln = ln_report = None
     if aplan.loudnorm:
-        ln, ln_report = await _measure_loudnorm(resolved, media_info,
-                                                aplan.loudnorm, tmp)
-        agraph = _apply_loudnorm(agraph, ln, ln_report, issues)
-    graph_file = tmp / "graph_audio.txt"
-    graph_file.write_text(agraph, encoding="utf-8")
+        steps.begin("loudness")
+        ln, ln_report = await _measure_loudnorm(resolved, media_info, aplan.loudnorm, tmp)
+        steps.end()
+    graph = _apply_loudnorm(aplan.graph, ln, ln_report, issues) if aplan.loudnorm else aplan.graph
     audio_path = tmp / "audio.m4a"
-    await run_ffmpeg(_input_args(aplan.inputs) + [
-        "-filter_complex_script", str(graph_file),
-        "-map", f"[{aplan.audio_label}]",
-        "-c:a", "aac", "-b:a", "192k" if mode == "final" else "128k",
-        str(audio_path)], timeout=900, heavy=False)
 
-    plan = None
-    seg_files: list[Path] = []
-    timeout = PREVIEW_TIMEOUT_S if mode == "preview" else FINAL_TIMEOUT_S
-    for n, (t0, t1) in enumerate(segments):
-        logger.info("segmented render: window %d/%d (%.2f–%.2fs)",
-                    n + 1, len(segments), t0, t1)
-        pruned = window_pruned(resolved, media_info, t0, t1)
-        plan = compile_render(
-            pruned, media_info, mode=mode, canvas_scale=scale,
-            time_range=(t0, t1), captions_ass=captions_ass, luts=luts,
-            crf=crf, streams="v", captions_fontsdir=captions_fontsdir)
-        graph_file = tmp / f"graph_seg{n}.txt"
-        graph_file.write_text(plan.graph, encoding="utf-8")
-        seg_out = tmp / f"seg{n}.mp4"
-        await run_ffmpeg(_input_args(plan.inputs) + [
+    async def encode(text: str) -> None:
+        graph_file = tmp / "graph_audio.txt"
+        graph_file.write_text(text, encoding="utf-8")
+        await run_ffmpeg(_input_args(aplan.inputs) + [
             "-filter_complex_script", str(graph_file),
-            "-map", f"[{plan.video_label}]",
-            *_video_encode_args(plan.encode_args), str(seg_out)],
-            timeout=timeout, progress=at(t0) if at else None,
-            claim=estimate_window_bytes(resolved, media_info, t0, t1))
-        seg_files.append(seg_out)
-        if checkpoint:
-            checkpoint()
+            "-map", f"[{aplan.audio_label}]",
+            "-c:a", "aac", "-b:a", "192k" if mode == "final" else "128k",
+            str(audio_path)], timeout=900, claim=AUDIO_CLAIM_BYTES)
 
-    concat_list = tmp / "segments.txt"
-    concat_list.write_text("".join(f"file '{p}'\n" for p in seg_files),
-                           encoding="utf-8")
-    await run_ffmpeg([
-        "-f", "concat", "-safe", "0", "-i", str(concat_list),
-        "-i", str(audio_path), "-map", "0:v:0", "-map", "1:a:0",
-        "-c", "copy", "-movflags", "+faststart", out],
-        timeout=600, heavy=False, landing=landing)
-    return plan, ln_report
+    steps.begin("audio")
+    await encode(graph)
+    steps.end()
+    delivered = None
+    if mode == "final":
+        steps.begin("delivered")
+        delivered = await _measure_delivered(str(audio_path))
+        ceiling = float(aplan.loudnorm["tp"]) if ln else None
+        if ceiling is not None and delivered and delivered["true_peak_dbtp"] > ceiling + 0.05:
+            cut = delivered["true_peak_dbtp"] - ceiling + 0.1
+            await encode(aplan.graph.replace("__LOUDNORM__", f"{ln},volume=-{_f(cut)}dB"))
+            delivered = await _measure_delivered(str(audio_path))
+            note = (f"the encoded audio passed the {_f(ceiling)} dBTP ceiling: turned down "
+                    f"{_f(round(cut, 2))} dB")
+            if delivered:
+                note += (f", now {_f(delivered['integrated_lufs'])} LUFS at "
+                         f"{_f(delivered['true_peak_dbtp'])} dBTP")
+                if delivered["true_peak_dbtp"] > ceiling + 0.05:
+                    note += ", still over: lower true_peak in audio_master"
+            issues.append({"level": "warning", "where": "audio", "message": note})
+        steps.end()
+    return audio_path, ln_report, delivered
+
+
+def frame_span(time_range: tuple[float, float], fps: float,
+               total: float) -> tuple[float, float]:
+    """A range in whole frames, half-open: its start's frame is in, its
+    end's is not. Both ends snap to the frame grid, the end at most the
+    timeline's end."""
+    start = max(0, comp_mod.frames_for(float(time_range[0]), fps)) / fps
+    end = min(comp_mod.frames_for(float(time_range[1]), fps), comp_mod.frames_for(total, fps)) / fps
+    if end <= start:
+        raise ValueError(f"the range holds no frame of the {total:.2f} s timeline at {fps:g} fps")
+    return start, end
+
+
+def _window_plan(comp: dict, media_info: dict, t0: float, t1: float,
+                 range_span: tuple[float, float] | None, total: float):
+    """A window's sub-composition, the bytes it claims and its decoders'
+    threads. A window at a range's edge keeps ``WINDOW_PAD`` of clips beyond
+    it: a range may start or end inside a transition. A window that splits a
+    render or a range lies on a cut or away from every blend
+    (``plan_segments``) and keeps none. The claim covers what the pass
+    opens, the pad included. A window still over the budget (one that could
+    not split further) runs its decoders on fewer threads, the most that
+    fit, at least one: slower, but each thread holds frames of every input."""
+    pad = WINDOW_PAD if range_span and (t0 == range_span[0] or t1 == range_span[1]) else 0.0
+    pruned = window_pruned(comp, media_info, t0, t1, pad=pad)
+    a, b = max(0.0, t0 - pad), min(total, t1 + pad)
+    claim = estimate_window_bytes(comp, media_info, a, b)
+    budget, threads = render_budget_bytes(), None
+    if claim > budget:
+        for threads in range(render_threads() - 1, 0, -1):
+            claim = estimate_window_bytes(comp, media_info, a, b, decoder_threads=threads)
+            if claim <= budget:
+                break
+    return pruned, claim, threads
 
 
 @dataclass
@@ -617,7 +630,10 @@ class RenderPlan:
     captions_ass: str | None
     captions_fontsdir: str | None
     luts: dict
-    duration: float
+    # The report beside the output (jobs.write_report), when the render
+    # writes one and its place is free; else why it writes none.
+    report: str | None = None
+    report_note: str = ""
 
 
 async def plan_render(
@@ -627,6 +643,7 @@ async def plan_render(
     output_path: str | None = None,
     time_range: tuple[float, float] | None = None,
     crf: int | None = None,
+    report: bool = False,
 ) -> RenderPlan:
     """The fast half: raises ValueError (validation, a path the session may
     not use) before anything heavy starts."""
@@ -644,10 +661,22 @@ async def plan_render(
         issues.append({"level": "warning", "where": "speed_ramp",
                        "message": note})
     resolved = speedramp_mod.expand_composition(resolved, media_info)
-
-    out = await resolve(output_path or default_output_path(comp_path, mode), writing=True)
-
     proj = resolved["project"]
+    total = comp_mod.compute_timeline(resolved, media_info)["duration"]
+    if time_range is not None:
+        time_range = frame_span(time_range, float(proj.get("fps", 30)), total)
+
+    raw_out = output_path or default_output_path(comp_path, mode)
+    out = await resolve(raw_out, writing=True)
+    await asyncio.to_thread(safe_make_folder_of, out)
+    report_path, report_note = None, ""
+    if report:
+        import jobs
+        report_path = await resolve(jobs.report_name(raw_out), writing=True)
+        if not await asyncio.to_thread(jobs.report_place_free, report_path):
+            report_note = jobs.REPORT_SKIPPED.format(name=Path(report_path).name)
+            report_path = None
+
     scale = 1.0
     if mode == "preview":
         short = min(int(proj["width"]), int(proj["height"]))
@@ -661,102 +690,244 @@ async def plan_render(
         captions_ass, captions_fontsdir = await asyncio.to_thread(
             _stage_captions, resolved, tmp, (w, h), issues)
         luts = await asyncio.to_thread(_stage_luts, resolved, tmp)
-        total = comp_mod.compute_timeline(resolved, media_info)["duration"]
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    duration = (time_range[1] - time_range[0]) if time_range else total
     return RenderPlan(mode=mode, out=out, resolved=resolved, media_info=media_info,
                       issues=issues, tmp=tmp, scale=scale, time_range=time_range, crf=crf,
                       captions_ass=captions_ass, captions_fontsdir=captions_fontsdir,
-                      luts=luts, duration=max(duration, 0.001))
+                      luts=luts, report=report_path,
+                      report_note=report_note)
+
+
+# Seconds of work per second of the render's span, by step and mode: the
+# start of the expected time, which the tool's own history corrects
+# (jobs.speed_factor). The video's cost is per megapixel of the output; the
+# loudness measure reads the whole timeline.
+STEP_COST = {
+    "preview": {"stabilize": 0.5, "slow motion": 6.0, "loudness": 0.0, "audio": 0.02,
+                "video": 0.5, "join": 0.005, "delivered": 0.0},
+    "final": {"stabilize": 0.5, "slow motion": 6.0, "loudness": 0.05, "audio": 0.03,
+              "video": 1.6, "join": 0.01, "delivered": 0.01},
+}
+MATCH_S = 3.0  # one colour match's sampling, whatever its clip's length
+
+
+def expected_steps(comp: dict, media_info: dict, *, mode: str, span: tuple[float, float],
+                   total: float, canvas: tuple[int, int], windows: int) -> dict[str, float]:
+    """The render's steps in order with their expected seconds (a step it
+    does not have is left out)."""
+    cost = STEP_COST[mode]
+    fps = float(comp["project"].get("fps", 30))
+    stab = slow = 0.0
+    matches = 0
+    for track in comp.get("tracks", []):
+        for clip in track.get("clips", []) if track.get("kind") in ("video", "overlay") else []:
+            if not clip.get("src"):
+                continue
+            mi = media_info.get(clip["src"]) or {}
+            cin = float(clip.get("in", 0.0))
+            cout = float(clip["out"]) if clip.get("out") is not None else float(mi.get("duration") or 0.0)
+            length = max(0.0, cout - cin)
+            speed = float(clip.get("speed", 1.0))
+            if clip.get("stabilize"):
+                stab += length
+            if (speed < 1.0 and clip.get("interpolate") == "flow"
+                    and not slowmo_mod.native_sufficient(float(mi.get("fps") or 0), speed, fps)):
+                slow += length / speed
+            if isinstance(clip.get("color"), dict) and clip["color"].get("match"):
+                matches += 1 if clip["color"]["match"].get("ref") is not None else 2
+    length = span[1] - span[0]
+    # As the compiler decides: a final normalizes unless the master says no.
+    loudness = mode == "final" and bool((comp.get("audio_master") or {}).get("loudnorm", True))
+    steps = {
+        "stabilize": stab * cost["stabilize"],
+        "slow motion": slow * cost["slow motion"],
+        "colour match": matches * MATCH_S,
+        "loudness": total * cost["loudness"] if loudness else 0.0,
+        "audio": length * cost["audio"],
+        "video": length * cost["video"] * canvas[0] * canvas[1] / 1e6,
+        "join": length * cost["join"] if windows > 1 else 0.0,
+        "delivered": length * cost["delivered"],
+    }
+    return {name: secs for name, secs in steps.items() if secs > 0}
+
+
+def expected_seconds(resolved: dict, media_info: dict, mode: str,
+                     time_range: tuple[float, float] | None = None) -> float:
+    """A render's expected time before the history corrects it: its steps'
+    seconds over the whole timeline or the range, at the mode's canvas."""
+    total = comp_mod.compute_timeline(resolved, media_info)["duration"]
+    span = time_range or (0.0, total)
+    comp = resolved
+    if time_range is not None:
+        comp = window_pruned(resolved, media_info, *span, pad=WINDOW_PAD)
+    proj = comp["project"]
+    w, h = int(proj["width"]), int(proj["height"])
+    scale = min(1.0, PREVIEW_SHORT_SIDE / min(w, h)) if mode == "preview" else 1.0
+    windows = len(plan_segments(comp, media_info, render_budget_bytes(), span=span) or [span])
+    return sum(expected_steps(comp, media_info, mode=mode, span=span, total=total,
+                              canvas=(round(w * scale), round(h * scale)), windows=windows).values())
+
+
+class Steps:
+    """A render's steps in order with their expected seconds. ``progress``
+    hears the whole's percent, the step's name and the seconds left: from
+    the speed so far once a twentieth is done, before that from the expected
+    time corrected by ``factor`` (the tool's own history)."""
+
+    def __init__(self, expected: dict[str, float], progress=None, factor: float = 1.0) -> None:
+        self.expected, self.progress, self.factor = expected, progress, factor
+        self.total = sum(expected.values()) or 1e-9
+        self.done = 0.0
+        self.timings: dict[str, float] = {}
+        self.started = time.monotonic()
+        self.name: str | None = None
+        self.label = ""
+        self._began = 0.0
+
+    def begin(self, name: str, label: str = "") -> None:
+        self.name, self.label, self._began = name, label or name, time.monotonic()
+        self.within(0.0)
+
+    def within(self, fraction: float, label: str = "") -> None:
+        if label:
+            self.label = label
+        if self.progress is None or self.name is None:
+            return
+        f = (self.done + self.expected.get(self.name, 0.0) * min(1.0, max(0.0, fraction))) / self.total
+        elapsed = time.monotonic() - self.started
+        left = (elapsed * (1 - f) / f if f > 0.05
+                else max(0.0, self.total * self.factor - elapsed))
+        self.progress(min(99.0, 100.0 * f), self.label, left)
+
+    def end(self) -> None:
+        if self.name is not None:
+            self.timings[self.name] = round(self.timings.get(self.name, 0.0)
+                                            + time.monotonic() - self._began, 2)
+            self.done += self.expected.get(self.name, 0.0)
+            self.name = None
+
+    @property
+    def seconds(self) -> float:
+        return round(time.monotonic() - self.started, 2)
 
 
 async def run_render(plan: RenderPlan, *, progress=None, cancelled=None,
-                     landing=None) -> dict:
-    """The heavy half: the pre-passes, the encode, and the probe of what it
-    wrote. The encode writes through ffmpeg's door: a temp beside the output
-    that lands on its name only when the encode succeeds. ``progress(percent)``
-    follows the encode; ``cancelled()`` is read between steps until the
-    output lands (a step in a thread runs to its end). ``landing()`` is
-    called as the output lands: the render is done then, and the probe and
-    the loudness measure that follow are its report. Removes the scratch
-    folder whatever happens."""
+                     landing=None, peak: Peak | None = None, factor: float = 1.0) -> dict:
+    """The heavy half: the pre-passes, the audio, the video in windows, and
+    the probe of what it wrote. The last step writes through ffmpeg's door:
+    a temp beside the output that lands on its name only when it succeeds.
+    ``progress(percent, step, seconds_left)`` follows its steps (``Steps``,
+    ``factor`` the history's correction); ``cancelled()`` is read between
+    steps until the output lands (a step in a thread runs to its end).
+    ``landing()`` is called as the output lands: the render is done then,
+    and the probe that follows is its report. ``peak`` gathers the highest
+    memory its ffmpeg children reach (a job reads it while it runs). Removes
+    the scratch folder whatever happens."""
+    peak = peak or Peak()
+    with tracking(peak):
+        return await _run_render(plan, progress, cancelled, landing, peak, factor)
+
+
+async def _run_render(plan: RenderPlan, progress, cancelled, landing, peak: Peak,
+                      factor: float) -> dict:
     resolved, media_info, issues, tmp = plan.resolved, plan.media_info, plan.issues, plan.tmp
-    mode, scale, time_range, crf = plan.mode, plan.scale, plan.time_range, plan.crf
+    mode, scale, crf = plan.mode, plan.scale, plan.crf
     out = plan.out
+    total = comp_mod.compute_timeline(resolved, media_info)["duration"]
+    span = plan.time_range or (0.0, total)
 
     def checkpoint():
         if cancelled is not None and cancelled():
             raise asyncio.CancelledError()
 
-    def at(offset: float):
-        if progress is None:
-            return None
-        return lambda seconds: progress(min(99.0, 100.0 * (offset + seconds) / plan.duration))
-
     # A render the container's end stopped left its temp beside the output,
     # maybe gigabytes: it goes before the next render of that output. A temp
     # a live writer may hold stays (``cleanup_partials``).
-    await asyncio.to_thread(cleanup_partials, out)
     try:
-        await _prepare_stabilization(resolved, media_info, tmp)
-        checkpoint()
-        await _prepare_slowmo(resolved, media_info, issues)
-        checkpoint()
-        await _prepare_match(resolved, media_info, tmp)
-        checkpoint()
-
-        ln_report = None
+        await asyncio.to_thread(cleanup_partials, out)
+        # A range opens only what it shows: the clips far from it become
+        # fills before the pre-passes, so none is stabilized or slowed for it.
+        comp = resolved
+        if plan.time_range is not None:
+            comp = window_pruned(resolved, media_info, *span, pad=WINDOW_PAD)
+        proj = comp["project"]
+        canvas = (round(int(proj["width"]) * scale), round(int(proj["height"]) * scale))
         # Planned against the whole budget: a render shares it only while
         # another heavy run goes beside it (fftools.heavy_run). No memory
         # warning: after a render that succeeded nothing is left to do, and
         # one the container's limit ends fails with fftools.OUT_OF_MEMORY.
-        segments = (plan_segments(resolved, media_info, render_budget_bytes())
-                    if time_range is None else [])
-
-        if segments:
-            render_plan, ln_report = await _render_segmented(
-                resolved, media_info, issues, mode=mode, out=out,
-                scale=scale, tmp=tmp, captions_ass=plan.captions_ass,
-                luts=plan.luts, crf=crf, segments=segments,
-                captions_fontsdir=plan.captions_fontsdir, at=at, checkpoint=checkpoint,
-                landing=landing)
-        else:
-            # An explicit time_range compiles from a window-pruned comp:
-            # far clips become fills, so their inputs are never opened —
-            # a slice render must not cost the whole timeline's memory.
-            comp_graph = resolved
-            span = time_range or (0.0, plan.duration)
-            if time_range is not None:
-                comp_graph = window_pruned(resolved, media_info,
-                                           time_range[0], time_range[1],
-                                           pad=WINDOW_PAD)
-            render_plan = compile_render(
-                comp_graph, media_info, mode=mode, output_path=out,
-                canvas_scale=scale, time_range=time_range,
-                captions_ass=plan.captions_ass, luts=plan.luts, crf=crf,
-                captions_fontsdir=plan.captions_fontsdir,
-            )
-
-            graph = render_plan.graph
-            if render_plan.loudnorm:
-                ln_filter, ln_report = await _measure_loudnorm(
-                    resolved, media_info, render_plan.loudnorm, tmp)
-                graph = _apply_loudnorm(graph, ln_filter, ln_report, issues)
+        windows = plan_segments(comp, media_info, render_budget_bytes(), span=span) or [span]
+        steps = Steps(expected_steps(comp, media_info, mode=mode, span=span, total=total,
+                                     canvas=canvas, windows=len(windows)), progress, factor)
+        for name, prepare in (("stabilize", lambda: _prepare_stabilization(comp, media_info, tmp)),
+                              ("slow motion", lambda: _prepare_slowmo(comp, media_info, issues)),
+                              ("colour match", lambda: _prepare_match(comp, media_info))):
+            steps.begin(name)
+            await prepare()
+            steps.end()
             checkpoint()
 
-            graph_file = tmp / "graph.txt"
-            graph_file.write_text(graph, encoding="utf-8")
-            args = _input_args(render_plan.inputs) + [
-                "-filter_complex_script", str(graph_file),
-                "-map", f"[{render_plan.video_label}]", "-map", f"[{render_plan.audio_label}]",
-                *render_plan.encode_args, out,
-            ]
-            timeout = PREVIEW_TIMEOUT_S if mode == "preview" else FINAL_TIMEOUT_S
-            await run_ffmpeg(args, timeout=timeout, progress=at(0.0),
-                             claim=estimate_window_bytes(resolved, media_info, *span),
-                             landing=landing)
+        audio_path, ln_report, delivered = await _render_audio(
+            comp, resolved, media_info, mode=mode, span=plan.time_range, tmp=tmp, issues=issues,
+            steps=steps)
+        checkpoint()
+
+        length = span[1] - span[0]
+        steps.begin("video")
+
+        def at(t0: float, n: int):
+            label = f"video, window {n + 1} of {len(windows)}" if len(windows) > 1 else "video"
+            steps.within((t0 - span[0]) / length, label)
+            return lambda seconds: steps.within((t0 - span[0] + seconds) / length)
+        timeout = PREVIEW_TIMEOUT_S if mode == "preview" else FINAL_TIMEOUT_S
+        sliced = plan.time_range is not None or len(windows) > 1
+        seg_files: list[Path] = []
+        render_plan = None
+        for n, (t0, t1) in enumerate(windows):
+            if len(windows) > 1:
+                logger.info("windowed render: window %d/%d (%.2f–%.2fs)", n + 1, len(windows), t0, t1)
+            wcomp, claim, threads = _window_plan(comp, media_info, t0, t1, plan.time_range, total)
+            if threads is not None:
+                logger.info("window %d runs its decoders on %d threads to fit its memory",
+                            n + 1, threads)
+            render_plan = compile_render(
+                wcomp, media_info, mode=mode, canvas_scale=scale,
+                time_range=(t0, t1) if sliced else None, captions_ass=plan.captions_ass,
+                luts=plan.luts, crf=crf, streams="v", captions_fontsdir=plan.captions_fontsdir,
+                decoder_threads=threads)
+            graph_file = tmp / f"graph_seg{n}.txt"
+            graph_file.write_text(render_plan.graph, encoding="utf-8")
+            video = ["-filter_complex_script", str(graph_file), "-map", f"[{render_plan.video_label}]",
+                     *_video_encode_args(render_plan.encode_args)]
+            if len(windows) == 1:
+                # One window: its pass muxes the audio and writes the output.
+                args = (_input_args(render_plan.inputs) + ["-i", str(audio_path)] + video
+                        + ["-map", f"{len(render_plan.inputs)}:a:0", "-c:a", "copy", out])
+                await run_ffmpeg(args, timeout=timeout, progress=at(t0, n), claim=claim,
+                                 landing=landing)
+            else:
+                seg_out = tmp / f"seg{n}.mp4"
+                await run_ffmpeg(_input_args(render_plan.inputs) + video + [str(seg_out)],
+                                 timeout=timeout, progress=at(t0, n), claim=claim)
+                seg_files.append(seg_out)
+                checkpoint()
+        steps.end()
+        if len(windows) > 1:
+            steps.begin("join")
+            # The windows join losslessly (-c copy) with the audio: frame pts
+            # partition exactly at the window edges because fills are
+            # frame-count pinned to the media rounding and compute_timeline
+            # quantizes durations to the frame grid.
+            concat_list = tmp / "segments.txt"
+            concat_list.write_text("".join(f"file '{p}'\n" for p in seg_files), encoding="utf-8")
+            await run_ffmpeg([
+                "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-i", str(audio_path), "-map", "0:v:0", "-map", "1:a:0",
+                "-c", "copy", "-movflags", "+faststart", out],
+                timeout=600, heavy=False, landing=landing)
+            steps.end()
 
         # The output has landed: no cancel point from here on.
         try:
@@ -772,12 +943,17 @@ async def run_render(plan: RenderPlan, *, progress=None, cancelled=None,
             "fps": render_plan.fps,
             "size_mb": round(size_mb, 2),
             "warnings": [i for i in issues if i["level"] == "warning"],
+            "memory": {"limit_mb": memory_now()["limit_mb"], "peak_mb": peak.mb},
+            "steps": steps.timings,
+            "seconds": steps.seconds,
+            "expected_s": round(steps.total, 1),
+            # The history learns from the video step alone: a pre-pass whose
+            # cache answered runs far under its expected time.
+            "speed": {"expected_s": round(steps.expected.get("video", 0.0), 2),
+                      "seconds": steps.timings.get("video")},
         }
         if mode == "final" and audio_stream(out_info) is not None:
-            result["audio"] = {
-                "loudnorm": ln_report,
-                "delivered": await _measure_delivered(out),
-            }
+            result["audio"] = {"loudnorm": ln_report, "delivered": delivered}
         return result
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -833,19 +1009,21 @@ async def render_frames(
         captions_ass, captions_fontsdir = await asyncio.to_thread(
             _stage_captions, resolved, tmp, (w, h))
         luts = await asyncio.to_thread(_stage_luts, resolved, tmp)
-        await _prepare_stabilization(resolved, media_info, tmp)
-        await _prepare_slowmo(resolved, media_info, issues)
-        await _prepare_match(resolved, media_info, tmp)
         total = comp_mod.compute_timeline(resolved, media_info)["duration"]
         eps = 1.0 / float(resolved["project"].get("fps", 30))
+        times = [max(0.0, min(float(t), max(0.0, total - eps))) for t in timestamps]
+        # A frame shows [t, t + one frame); SUBCLIP_PAD before it warms a
+        # motion blur up. Only the clips those stretches touch are opened,
+        # and only they get their pre-passes.
+        reach = [(max(0.0, t - SUBCLIP_PAD), min(total, t + eps + SUBCLIP_PAD)) for t in times]
+        touched = spans_pruned(resolved, media_info, reach)
+        await _prepare_stabilization(touched, media_info, tmp)
+        await _prepare_slowmo(touched, media_info, issues)
+        await _prepare_match(touched, media_info)
         frames: list[tuple[float, Path]] = []
-        for i, t in enumerate(timestamps):
-            t = max(0.0, min(float(t), max(0.0, total - eps)))
-            # Each frame compiles from a window-pruned comp: only the clips
-            # around t are opened — a QC frame from a long timeline must not
-            # decode (or buffer) the whole thing.
+        for i, t in enumerate(times):
             plan = compile_render(
-                window_pruned(resolved, media_info, t, t, pad=WINDOW_PAD),
+                window_pruned(touched, media_info, t, t + eps, pad=SUBCLIP_PAD),
                 media_info, mode="preview", canvas_scale=scale,
                 captions_ass=captions_ass, luts=luts, streams="v",
                 captions_fontsdir=captions_fontsdir,
@@ -860,7 +1038,8 @@ async def render_frames(
                 "-filter_complex_script", str(graph_file),
                 "-map", "[vframe]", "-frames:v", "1", str(out_png),
             ]
-            await run_ffmpeg(args, timeout=600, heavy=False)
+            await run_ffmpeg(args, timeout=600,
+                             claim=estimate_window_bytes(touched, media_info, *reach[i]))
             frames.append((t, out_png))
 
         cols = max(1, min(columns, len(frames)))

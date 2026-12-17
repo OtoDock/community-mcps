@@ -99,7 +99,7 @@ passes it through without a second transcode.
         "color": { "exposure": 0.1, "saturation": 1.06, "lut": "looks/teal-orange.cube" },
         "effects": [ { "type": "chromakey", "color": "#00ff00", "similarity": 0.12 } ] } ] },
     { "kind": "overlay", "clips": [
-      { "motion": "titles/hook.html", "start": 0.2, "duration": 2.8, "alpha": true } ] },
+      { "src": "titles/hook.webm", "start": 0.2 } ] },     // an alpha WebM from render_motion_clip
     { "kind": "audio", "clips": [
       { "src": "music/track.wav", "start": 0, "gain_db": -6,
         "duck": { "against": "video", "amount_db": -10, "attack": 0.15 } } ] }
@@ -112,6 +112,10 @@ passes it through without a second transcode.
 
 Kept conceptually mappable to OpenTimelineIO (tracks / clips / in-out) so a P3 OTIO
 exporter is mechanical.
+
+A motion clip joins a composition as a file. `render_motion_clip` renders it first,
+as an alpha WebM for an overlay. An overlay clip then takes that file as its `src`. A
+composition has no clip type that renders HTML itself.
 
 ## Tool surface (v1)
 
@@ -174,7 +178,9 @@ bundle those.
 
 ## Motion graphics: `render_motion_clip`
 
-Agent-authored HTML/CSS(+JS: WAAPI or bundled GSAP) rendered deterministically:
+Agent-authored HTML and CSS, rendered deterministically. The page animates with CSS,
+the Web Animations API or its own script timed by the faked clock. No JS library ships
+in the image: a page inlines what it uses or loads it from the workspace.
 
 - fresh Playwright context per render, animations paused
 - virtual clock stepped `t = frame/fps` (Playwright clock API /
@@ -182,9 +188,11 @@ Agent-authored HTML/CSS(+JS: WAAPI or bundled GSAP) rendered deterministically:
 - screenshot per frame (`omitBackground: true` for alpha), then PNG sequence, then
   encode
 
-Outputs: MP4 (opaque), WebM/VP9-alpha or PNG-seq (for composition overlays), GIF/WebP
-(standalone social assets). General-purpose by design: results land in the workspace
-and are usable outside any video project (animated logos, banners, post assets).
+Outputs: MP4 (opaque), WebM/VP9 with alpha (for composition overlays), GIF/WebP
+(standalone social assets). The PNG frames stay in the render's temp folder. A single
+frame is `render_still`'s PNG or JPEG. General-purpose by design: results land in the
+workspace and are usable outside any video project (animated logos, banners, post
+assets).
 
 Security posture:
 
@@ -212,9 +220,11 @@ Authoring contract (0.3.2, 2026-08):
 - Any unresolvable ref is a hard preflight error listing every offender.
   Historically these failed silently: broken images, fallback fonts, a "successful"
   capture.
-- A rewrite into a tmp copy injects `<base href>` to the original directory, so
-  relative refs keep working. Failed sub-resource loads are surfaced as a WARNING in
-  the result.
+- The page loads from `https://motion.invalid/__page__/index.html`, never from a copy
+  on disk. A relative reference resolves against the `html_path`'s folder, a
+  root-absolute one is a session path, and the route judges both. Inline `html` has
+  no folder, so its relative references are refused. Failed sub-resource loads are
+  surfaced as a WARNING in the result.
 - Timing: capture starts after a `SETTLE_SECONDS` (1.0 s) virtual-clock settle.
   `window.VT_T0` (ms) is injected before page scripts run. `<html>` gains class
   `vt-capture`, and a `vt:capture-start` event fires at frame 0.
@@ -381,7 +391,7 @@ Authoring contract (0.3.2, 2026-08):
     transition_in/fade_in stay on the first segment, fade_out on the last.
     Validation rejects transform.keyframes and color.match combos
     (segmentation would restart both). It also gives neighbor transitions
-    only the ramp's EDGE SEGMENT (1/6) of room. Plus a one-shot edit_video
+    only the ramp's EDGE SEGMENT of room. Plus a one-shot edit_video
     `speed_ramp` op (duplicate-frame quick path). Ramped audio steps per
     segment: the skill says mute + music below 0.5×.
   - *VFR duration pin* (compiler, found in a full-length dress rehearsal):
@@ -660,10 +670,13 @@ Authoring contract (0.3.2, 2026-08):
     `mode: "dynamic"` is the leveller on request.
 
     Every final render (and the op) measures the DELIVERED file. AAC at
-    192 kb/s adds up to ~1 dB of true-peak overshoot above the PCM ceiling
-    (loudnorm's own −1.5 came out at −0.5). That is what the earlier field
-    note "loudnorm ignores the true-peak target" was: the codec, not the
-    filter.
+    192 kb/s adds true-peak overshoot above the PCM ceiling (loudnorm's own
+    −1.5 came out at −0.5). That is what the earlier field note "loudnorm
+    ignores the true-peak target" was: the codec, not the filter.
+
+    A final with loudness past its ceiling encodes its audio once more and
+    warns. The second encode is turned down by the excess and 0.1 dB. It
+    can land under the ceiling, since the overshoot is not linear.
   - *Latency compensation.* The sweetening stages do not flush their
     delay at EOF: output length unchanged, content late, tail lost. The
     lag per stage:
@@ -872,15 +885,40 @@ Toy-scale experiments confirmed the shape:
 - a 6 s `time_range` slice used to cost the same as the full render, because
   nothing was pruned
 
-The fix (renderer + compiler, `plan_segments`/`window_pruned`/
+The fix (renderer + windows.py, `plan_segments`/`window_pruned`/
 `estimate_window_bytes`/`bare_cut_points`):
 
 - **Windowed final render.** When the whole-timeline decode estimate
-  exceeds the memory budget, the timeline renders in windows. The budget
-  defaults to 40% of physical RAM (cgroup-aware), and
-  `VIDEO_TOOLS_RENDER_BUDGET_MB` overrides it. It is shared by the heavy
-  runs that go at once (`fftools.heavy_run`), never split in advance. The windows concat
-  losslessly (`-c copy`) and mux with the audio.
+  exceeds the memory budget, the timeline renders in windows. The windows
+  concat losslessly (`-c copy`) and mux with the audio.
+
+  In a container the budget is its limit less the server (256 MB) and one
+  browser capture (640 MB). On a host without a limit it is 40% of
+  physical RAM. `VIDEO_TOOLS_RENDER_BUDGET_MB` overrides it. It is shared
+  by the heavy runs that go at once (`fftools.heavy_run`), never split in
+  advance.
+
+  The estimate's terms beyond the pile were measured on the DMC reel's
+  burst windows. Each held 12 to 20 phone clips in 3.6 to 5 s, each with
+  a LUT, vignette, grain and zoom. They peaked at 3.4 to 4.9 GB, where the
+  earlier terms said 1.5 to 1.8. Each decoder thread holds about three
+  frames of its source. A clip with a look holds about fifty frames more,
+  at the larger of its source and canvas frames.
+
+  A plain clip holds about fourteen canvas frames more: synthetic bursts
+  of 8 to 24 short 1080p shots held 10 to 13. On synthetic sources a look
+  held 16 to 25, under real footage's fifty, so every look counts fifty.
+  The estimate lands 5 to 30% over each measured reel window
+  (`test_the_estimate_holds_every_measured_burst_window`) and above every
+  synthetic burst (`test_the_estimate_holds_every_measured_synthetic_burst`).
+  It overestimates 4K 10-bit HEVC by a third to a half, so such windows
+  split more than they must. Sixteen 4K shots in one window passed a 10 GB
+  limit.
+
+  Fewer decoder threads save little and cost much. Fifteen clips peaked at
+  4.3 GB on seven threads and 3.4 GB on one. One thread took 212 s, seven
+  took 65 s. So windows split first. Only a window that cannot split under
+  the budget runs its decoders on fewer threads.
 
   Bare cuts are the preferred (free) split points. A span between adjacent
   bare cuts that alone busts the budget gains SYNTHETIC frame-grid points
@@ -934,14 +972,25 @@ The fix (renderer + compiler, `plan_segments`/`window_pruned`/
   Known remaining nit: at one bare-cut window boundary a first frame can
   differ slightly in CONTENT (not count) from the single graph. The nit is
   pre-existing before 0.3.2, single-frame, tracked upstream.
-- **Audio renders once.** One full-timeline audio-only pass (frames are
-  ~KB) keeps amix, sidechain ducking and two-pass loudnorm semantics
-  identical to a single-pass render.
-- **`time_range` and `render_frames` prune too**, via the same
-  `window_pruned` (with a pad covering transition/styling reach). A slice
-  or QC frame no longer opens the whole timeline. The final-trim tail also
-  re-pins `fps=`: trim clears the CFR metadata, and the sink silently
-  resampled slices to 25 fps.
+- **Audio renders once, first.** Every render's audio is one pass of its
+  own over the render's span (frames are ~KB), which keeps amix, sidechain
+  ducking and two-pass loudnorm semantics whole. Loudness is measured over
+  the whole timeline, so a range sounds as it does in the full render. A
+  final's AAC is measured as delivered: past the true-peak ceiling (the
+  codec adds 1 to 1.5 dB), the pass runs once more with the excess off.
+  A render of one window muxes that file in its video pass. Windows join
+  with it by stream copy.
+- **Ranges and frames window too (0.6.0).** A `time_range` snaps to whole
+  frames and is half-open: the start's frame is in, the end's is not. The
+  video trims by frame number. A range splits into windows like a full
+  render. Its edge windows keep `WINDOW_PAD` of clips beyond them, since a
+  range may start inside a transition. Its pre-passes run only for the
+  clips it touches.
+- **A frame opens its own stretch.** `render_frames` opens, per frame, the
+  clips over `[t, t + 1 frame)` plus `SUBCLIP_PAD`. Pre-passes run only
+  for the clips some frame touches (`spans_pruned`), and each frame claims
+  its memory. The final-trim tail also re-pins `fps=`: trim clears the CFR
+  metadata, and the sink silently resampled slices to 25 fps.
 - **Limits.** Only a span whose MIN_WINDOW-sized pieces still bust the
   budget renders as one window (pathological resolutions), alone at the
   gate. If the container's memory cap kills it, the render fails with a

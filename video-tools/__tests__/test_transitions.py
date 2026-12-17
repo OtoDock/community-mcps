@@ -48,7 +48,12 @@ def test_xfade_presets_map_to_cores():
     assert transitions.needs_rgb("whip_left")
     assert not transitions.needs_rgb("luma_wipe")
     # Plain xfade names pass through untouched.
+    assert transitions.xfade_option("circleopen", 0.5, 2.0) == \
+        "xfade=transition=circleopen:duration=0.5:offset=2"
+    # dissolve is a crossfade; ffmpeg's random-pixel dissolve is pixel_dissolve.
     assert transitions.xfade_option("dissolve", 0.5, 2.0) == \
+        "xfade=transition=fade:duration=0.5:offset=2"
+    assert transitions.xfade_option("pixel_dissolve", 0.5, 2.0) == \
         "xfade=transition=dissolve:duration=0.5:offset=2"
     # luma_wipe is a structural maskedmerge join — only its mask expr
     # lives here. The bias ramp must guarantee completion at Pr=1.
@@ -136,3 +141,31 @@ def test_kolder_zoom_mirror_tile_and_eased_ramp():
 def test_unknown_preset_raises():
     with pytest.raises(ValueError):
         transitions.head_filters("swoosh", 0.3, 1920, 1080, 30)
+
+
+def test_defocus_is_a_crossfade_with_a_blur_out_and_in():
+    """The outgoing clip blurs out and the incoming one comes into focus over
+    the whole overlap, under an xfade fade."""
+    assert transitions.is_xfade_preset("defocus") and not transitions.is_preset("defocus")
+    assert transitions.xfade_option("defocus", 1.0, 4.0) == "xfade=transition=fade:duration=1:offset=4"
+    tail = transitions.tail_filters("defocus", 1.0, 1920, 1080, 30, clip_dur=5.0)
+    head = transitions.head_filters("defocus", 1.0, 1920, 1080, 30)
+    assert len(tail) == len(head) == transitions.DEFOCUS_STEPS
+    sigma = [float(f.split("sigma=")[1].split(":")[0]) for f in tail]
+    assert sigma == sorted(sigma) and sigma[-1] == pytest.approx(0.02 * 1080)
+    assert "between(t,4,4.166667)" in tail[0] and "between(t,4.833333,5)" in tail[-1]
+    falling = [float(f.split("sigma=")[1].split(":")[0]) for f in head]
+    assert falling == sorted(falling, reverse=True) and "between(t,0,0.166667)" in head[0]
+
+
+def test_defocus_overlaps_like_an_xfade_and_is_no_split_point():
+    import composition as comp_mod
+    from windows import bare_cut_points
+    comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"src": "a.mp4", "in": 0, "out": 3},
+                                  {"src": "a.mp4", "in": 0, "out": 3,
+                                   "transition_in": {"type": "defocus", "duration": 1.0}}]
+    media = {"a.mp4": {"duration": 3.0, "has_video": True, "has_audio": False}}
+    assert comp_mod.compute_timeline(comp, media)["duration"] == 5.0
+    assert not [i for i in comp_mod.validate(comp, media_info=media) if i["level"] == "error"]
+    assert bare_cut_points(comp, media) == []

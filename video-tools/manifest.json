@@ -2,11 +2,12 @@
   "name": "video-tools",
   "label": "Video Tools",
   "description": "Agent-driven video editing, rendered with FFmpeg: composition timelines, transitions, captions, color grading, music sync, and analysis",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "platform_min_version": "1.7.0",
   "category": "community",
   "author": "OtoDock",
   "author_url": "https://github.com/OtoDock/community-mcps/tree/main/video-tools",
+  "license": "Apache-2.0",
   "server": {
     "runtime": "docker",
     "transport": "http",
@@ -16,7 +17,7 @@
     "busy_endpoint": "/busy",
     "tool_timeout_sec": 3600,
     "url_template": "http://${docker_mcp_host}:${port}",
-    "image": "ghcr.io/otodock/video-tools:0.5.0",
+    "image": "ghcr.io/otodock/video-tools:0.6.0",
     "source": "docker:video-tools-mcp (ffmpeg + libass)",
     "proxy_callbacks": true
   },

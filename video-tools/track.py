@@ -24,12 +24,12 @@ import json
 import math
 import os
 import statistics
-import threading
 from pathlib import Path
 
-from fftools import FFMPEG, _f, bound_files, heavy_run
+import fftools
+from fftools import _f, bound_files, heavy_run
 from reframe import MODELS_DIR
-from shared import _resolve_path, _to_agents_relative, open_capture, safe_kind
+from shared import Stop, Stopped, _resolve_path, _to_agents_relative, in_thread_until_cancelled, open_capture, safe_kind
 
 _VIT = "object_tracking_vittrack_2023sep.onnx"
 
@@ -117,7 +117,7 @@ def distinct_warning(d: float) -> str | None:
 
 
 def track_span(path: str, box: tuple[float, float, float, float],
-               start: float = 0.0, end: float | None = None) -> dict:
+               start: float = 0.0, end: float | None = None, stop: Stop | None = None) -> dict:
     """Walk [start, end] frame by frame following `box` (source pixels,
     x/y/w/h from the top-left at time `start`).
 
@@ -153,13 +153,15 @@ def track_span(path: str, box: tuple[float, float, float, float],
                                        int(max(8, w)), int(max(8, h)))
         tracker, engine = make_tracker()
         tracker.init(frame, (int(x), int(y), int(max(1, w)), int(max(1, h))))
-        stop = min(t + MAX_SPAN_S, end if end is not None else float("inf"))
+        until = min(t + MAX_SPAN_S, end if end is not None else float("inf"))
         points = [{"t": round(t, 4), "x": x, "y": y, "w": w, "h": h,
                    "score": 1.0}]
         lost_at = None
         while True:
+            if stop is not None:
+                stop.check()
             t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
-            if t > stop + 1e-6:
+            if t > until + 1e-6:
                 break
             ok, frame = cap.read()
             if not ok:
@@ -267,7 +269,7 @@ def _salient_subbox(gray, x: int, y: int, w: int, h: int) -> tuple[int, int, int
 
 
 def _track_backward(path: str, box, box_time: float, start: float,
-                    fps: float) -> list[dict]:
+                    fps: float, stop: Stop | None = None) -> list[dict]:
     """Track BACKWARD from box_time toward `start`.
 
     h264 can't decode in reverse, and per-frame POS_MSEC seeks are a trap
@@ -329,6 +331,8 @@ def _track_backward(path: str, box, box_time: float, start: float,
             cap.set(cv2.CAP_PROP_POS_MSEC, chunk_start * 1000)
             buf: list[tuple[float, object]] = []
             while True:
+                if stop is not None:
+                    stop.check()
                 t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
                 ok, frame = cap.read()
                 if not ok or t >= chunk_end - 1e-6:
@@ -362,14 +366,14 @@ def _track_backward(path: str, box, box_time: float, start: float,
 
 
 def track_span_full(path: str, box, box_time: float = 0.0,
-                    end: float | None = None) -> dict:
+                    end: float | None = None, stop: Stop | None = None) -> dict:
     """Whole-clip coverage: forward from box_time (track_span) PLUS a
     backward pass box_time → 0 when the box was drawn mid-clip. The box
     is simply 'where you identified the subject' — the returned path
     spans as much of [0, end] as the tracker could hold."""
-    fwd = track_span(path, box, box_time, end)
+    fwd = track_span(path, box, box_time, end, stop=stop)
     if box_time > 0.05:
-        back = _track_backward(path, box, box_time, 0.0, fwd["fps"])
+        back = _track_backward(path, box, box_time, 0.0, fwd["fps"], stop=stop)
         merged = back + [p for p in fwd["points"]
                          if not back or p["t"] > back[-1]["t"] + 1e-6]
         # cv2's POS_MSEC can stamp the first frames identically — keep
@@ -468,7 +472,7 @@ def _blur_frame(frame, boxes, pixelate: bool = False):
 
 def _render_blurred_blocking(src: str, out: str, boxes_at, has_audio: bool,
                              pixelate: bool, vf: list[str] | None = None,
-                             stop: threading.Event | None = None) -> int:
+                             stop: Stop | None = None) -> int:
     """cv2 decode loop → blur ROIs → rawvideo pipe into ffmpeg (x264
     crf 18), original audio muxed back. Fully blocking (Popen + pipe
     writes) — the async wrapper runs it in a worker thread. `vf` is the
@@ -488,7 +492,7 @@ def _render_blurred_blocking(src: str, out: str, boxes_at, has_audio: bool,
     H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
     colour = ["-vf", ",".join(f for f in vf if f)] if vf else ["-pix_fmt", "yuv420p"]
-    args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+    args = [fftools.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
             "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
             "-r", _f(fps), "-i", "-", "-i", src,
             "-map", "0:v"] \
@@ -510,7 +514,7 @@ def _render_blurred_blocking(src: str, out: str, boxes_at, has_audio: bool,
         try:
             while True:
                 if stop is not None and stop.is_set():
-                    raise _Stopped
+                    raise Stopped
                 t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
                 ok, frame = cap.read()
                 if not ok:
@@ -543,11 +547,6 @@ def _render_blurred_blocking(src: str, out: str, boxes_at, has_audio: bool,
     return n
 
 
-class _Stopped(Exception):
-    """The blur's encode was asked to stop: its child is ended and its
-    output is not written."""
-
-
 async def render_blurred(src: str, out: str, boxes_at, has_audio: bool,
                          pixelate: bool = False,
                          vf: list[str] | None = None) -> int:
@@ -556,17 +555,9 @@ async def render_blurred(src: str, out: str, boxes_at, has_audio: bool,
     (see _render_blurred_blocking). Returns frames written. The encode
     passes the gate as every heavy run does, and a cancel ends it at its
     next frame before the cancel goes on."""
-    stop = threading.Event()
     async with heavy_run():
-        work = asyncio.ensure_future(asyncio.to_thread(
-            _render_blurred_blocking, src, out, boxes_at, has_audio, pixelate, vf, stop))
-        try:
-            return await asyncio.shield(work)
-        except asyncio.CancelledError:
-            stop.set()
-            with contextlib.suppress(BaseException):
-                await work
-            raise
+        return await in_thread_until_cancelled(
+            _render_blurred_blocking, src, out, boxes_at, has_audio, pixelate, vf)
 
 
 # ---------------------------------------------------------------------------
@@ -590,7 +581,7 @@ async def handle_track_object(args: dict) -> str:
     smoothing = min(1.0, max(0.0, float(args.get("smoothing", 0.5))))
     interval = min(2.0, max(0.1, float(args.get("keyframe_interval", 0.25))))
 
-    result = await asyncio.to_thread(track_span, path, box, start, end)
+    result = await in_thread_until_cancelled(track_span, path, box, start, end)
     points = result["points"]
     if len(points) < 2:
         return ("Error: tracking failed immediately — the box may not cover "

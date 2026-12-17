@@ -2,6 +2,8 @@
 frames, cube output. The end-to-end cut-matching A/B lives in
 test_render_smoke.py."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -91,3 +93,49 @@ def test_sample_window_clamps():
     assert colormatch.sample_window(1.0, 0.0, 5.0) == [0.85, 1.0, 1.15]
     assert colormatch.sample_window(0.05, 0.0, 5.0) == [0.0, 0.05, 0.2]
     assert colormatch.sample_window(4.99, 0.0, 5.0) == [4.84, 4.99, 5.0]
+
+
+def test_a_samplings_lut_is_made_once_and_kept_across_calls(tmp_path, monkeypatch):
+    """A preview and then a final sample the same frames once; a changed
+    source is sampled again."""
+    import asyncio
+    import os
+
+    import colormatch
+    target, ref = tmp_path / "t.mp4", tmp_path / "r.mp4"
+    target.write_bytes(b"t")
+    ref.write_bytes(b"r")
+    made = []
+
+    async def generate(t, tt, r, rt, out, strength=1.0, size=33, **kw):
+        made.append(out)
+        Path(out).write_text("LUT_3D_SIZE 2\n")
+    monkeypatch.setattr(colormatch, "generate_match_lut", generate)
+    monkeypatch.setattr(colormatch, "CACHE_DIR", tmp_path / "cache")
+
+    def lut():
+        return asyncio.run(colormatch.match_lut(str(target), [1.0], str(ref), [2.0], 0.8))
+    first, second = lut(), lut()
+    assert first == second and len(made) == 1 and Path(first).read_text() == "LUT_3D_SIZE 2\n"
+    assert not list((tmp_path / "cache").glob(".match-*"))
+    st = target.stat()
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert lut() != first and len(made) == 2
+
+
+def test_two_agents_never_share_a_match(tmp_path):
+    """The match cache is shared by every agent of the install: its key holds
+    the agent, so one agent's LUT never answers another's sampling."""
+    import contextvars
+
+    from shared import _agent_var
+    target, ref = tmp_path / "t.mp4", tmp_path / "r.mp4"
+    target.write_bytes(b"t")
+    ref.write_bytes(b"r")
+
+    def key(agent):
+        def run():
+            _agent_var.set(agent)
+            return colormatch._cache_key(str(target), [1.0], str(ref), [2.0], 1.0, "", "")
+        return contextvars.copy_context().run(run)
+    assert key("alpha") == key("alpha") != key("beta")

@@ -14,40 +14,59 @@ This MCP compiles it to an FFmpeg filtergraph and renders web-safe MP4.
 
 | Tool | What |
 |---|---|
-| `probe_media` | Container/stream facts for any media file |
-| `analyze_video` | Shot detection + labeled contact sheet (cached in a file beside the source) |
-| `analyze_audio` | BPM + beat grid, energy, silences, LUFS, waveform image |
-| `sample_frames` | Frames from a source file at timestamps (grid image) |
-| `align_audio` | Offset between two recordings of one event (camera vs recorder, two cameras), with the implied placement checked for plausibility |
-| `create_composition` / `edit_composition` / `validate_composition` | Author the timeline. `format=json` gives the computed timeline as data |
-| `render_composition` | preview (fast) / final (crf 18 + two-pass R128 loudnorm). `background=true` answers at once with a job |
-| `render_status` / `cancel_render` | How far a background render is and its report when done, or stop it |
-| `render_filmstrip` | One small picture of a clip's frames, for a timeline's thumbnails, from the whole file or one span |
+| `probe_media` | Container and stream facts for any media file, with its colour tags |
+| `analyze_video` | Shot detection and a labeled contact sheet, cached in a file beside the source |
+| `analyze_audio` | BPM and beat grid, energy, silences, LUFS and a waveform image |
+| `sample_frames` | Frames from a source file at timestamps, as one grid image |
+| `track_object` | Follows a boxed subject through a shot and gives keyframes an overlay can follow |
+| `align_audio` | Offset between two recordings of one event, with the placement checked |
+| `create_composition` | Starts a composition file, empty, from a full timeline or from a JSON file |
+| `edit_composition` | Changes a composition with a list of operations |
+| `validate_composition` | Checks a composition and prints its timeline and its expected render time |
+| `render_composition` | Renders a fast preview or the final video, in the call or in the background |
+| `render_status` | How far a render is, by its job or its output file, and its report |
+| `cancel_render` | Stops a background render |
+| `render_filmstrip` | One small picture of a clip's frames, for a timeline's thumbnails |
 | `render_frames` | Frames from the composition: the visual QC loop |
-| `edit_video` | One-shot ops: trim/remove/crop/rotate/resize/speed/concat/audio/subtitles/GIF |
+| `render_motion_clip` | HTML and CSS animation rendered to MP4, WebM with alpha, GIF or WebP |
+| `render_still` | HTML and CSS rendered to one PNG or JPEG: thumbnails, cards and collages |
+| `edit_video` | One-shot ops on one file: trim, crop, reframe, blur, speed, audio, subtitles, GIF |
+
+`render_frames`, `sample_frames` and `analyze_video` can also save their
+picture to an `output_path`.
 
 **`render_composition`** runs the final render's loudnorm in `auto`,
 `linear` or `dynamic` mode. The result reports which mode ran and the
-loudness measured on the encoded file. A render writes beside its output
-under a hidden name and takes the output's name only when it succeeded.
-With `background=true` the call checks the composition and starts the
-render, and `render_status` gives its progress and its report. A
-background render lives as long as the tool runs: after a restart its
-status is `lost`. While a render runs, OtoDock keeps the tool awake for up
-to an hour. A render alone uses the tool's whole memory budget. Two renders
-run at once only when they fit in it together, otherwise the second waits.
+loudness measured on the encoded file. When the encoded audio passes the
+true-peak ceiling, the final turns it down once and says so. A render
+writes beside its output under a hidden name. It takes the output's name
+only when it succeeded.
+
+**Background renders.** With `background=true` the call checks the
+composition and starts the render. It answers at once with the time the
+render expects to take. `render_status` gives the render's progress by step
+and its report. A render's record lasts a week in the tool's own volume,
+through its sleeps, restarts and updates.
+
+A final render, and any background render, writes `<name>.render.json`
+beside its output. A render in the call stops when its call is cancelled
+before its file lands. While a render runs, OtoDock keeps the tool awake
+for up to an hour. A render alone uses the tool's whole memory budget. Two
+renders run at once only when they fit in it together, otherwise the second
+waits.
 
 **`edit_video`** tags its re-encoded outputs Rec.709. HLG/PQ sources pass
 through untouched.
 
 ## Design
 
-- **Separate Docker container.** Mirrors file-tools: a per-session JWT via
-  proxy callbacks and a loopback-only port. Every path goes through the
-  proxy's `resolve-path` hook for the calling session, the container's own
-  form too, and a write as a write. The `/agents` volume is the only file
-  transport. Project state lives in the workspace. Only a
-  background render's progress lives in the container, until it restarts.
+- **Separate Docker container.** It mirrors file-tools, with a per-session
+  JWT through proxy callbacks and a loopback-only port. Every path goes
+  through the proxy's `resolve-path` hook for the calling session, even one
+  in the container's own form. A write is judged as a write. The `/agents`
+  volume is the only file transport.
+- **State.** Project state lives in the workspace. The tool's own records,
+  its render jobs and its speed history, live in a volume of its own.
 - **The model never watches video.** Deterministic analysis (PySceneDetect,
   librosa beat tracking, EBU R128) turns media into timestamped structure.
   Beat-syncing is arithmetic against the grid. QC is rendered frames.

@@ -3,6 +3,8 @@ graph shape. Execution is covered in test_render_smoke.py."""
 
 import pytest
 
+from conftest import HAVE_FFMPEG, same_path
+
 import composition as comp_mod
 import speedramp
 from compiler import compile_render
@@ -252,3 +254,53 @@ def test_compile_preset_tail_lands_on_last_segment():
     # clip_dur here is the LAST SEGMENT's duration (1 s source at 0.45x).
     last_seg_dur = comp_mod.frames_for(1.0 / 0.45, 30) / 30
     assert f"gte(t,{last_seg_dur - 0.05:.6g}" in g
+
+
+def test_a_ramp_of_points_follows_its_lines_between_them():
+    ramp = {"points": [[0, 1.0], [1.2, 0.25], [2.0, 0.25], [3.0, 2.0]]}
+    assert speedramp.segment_count(ramp) == 9
+    speeds = speedramp.segment_speeds(ramp, span=3.0)
+    assert len(speeds) == 9 and speeds[0] > 0.8 and min(speeds) == 0.25 and speeds[-1] > 1.6
+    # The output length is the sum of each source slice at its own speed.
+    assert speedramp.output_duration(3.0, ramp) == pytest.approx(sum((3.0 / 9) / s for s in speeds))
+    seg = speedramp.expand_clip({"src": "a.mp4", "in": 1.0, "out": 4.0, "speed_ramp": ramp}, 1.0, 4.0)
+    assert [c["speed"] for c in seg] == speeds and seg[-1]["out"] == 4.0
+    assert speedramp.describe(ramp) == "4 points from 0.25x to 2x (9 constant-speed segments)"
+
+
+@pytest.mark.parametrize(("ramp", "message"), [
+    ({"points": [[0, 1.0]]}, "two or more [t, speed] pairs"),
+    ({"points": [[0, 1.0], [1, 9.0]]}, "speed 0.1–4.0"),
+    ({"points": [[0, 1.0], [2, 0.5], [1, 1.0]]}, "point times must rise"),
+    ({"points": [[0, 1.0], [5, 0.5]]}, "past the clip's 3 s"),
+    ({"points": [[0, 1.0], [1, 0.5]], "from": 1, "to": 2}, "not both"),
+])
+def test_a_ramps_points_are_checked(ramp, message):
+    comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"src": "a.mp4", "in": 1.0, "out": 4.0, "mute": True,
+                                   "speed_ramp": ramp}]
+    issues = comp_mod.validate(comp)
+    assert any(message in i["message"] and i["level"] == "error" for i in issues), issues
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg not available")
+def test_a_ramp_of_points_renders_its_computed_length(tmp_path):
+    import asyncio
+    import subprocess
+
+    import renderer
+    from fftools import FFMPEG
+    src = tmp_path / "src.mp4"
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x180:rate=30:duration=4", "-c:v", "libx264", "-preset",
+                    "ultrafast", "-pix_fmt", "yuv420p", str(src)], check=True, timeout=120)
+    comp = comp_mod.new_composition({"width": 320, "height": 180, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"src": str(src), "in": 0.5, "out": 3.5, "mute": True,
+                                   "speed_ramp": {"points": [[0, 1.0], [1.0, 0.5], [3.0, 2.0]]}}]
+    comp["audio_master"] = {"gain_db": 0, "loudnorm": False}
+    path = tmp_path / "ramp.vproj.json"
+    comp_mod.save_composition(str(path), comp)
+    expected = comp_mod.compute_timeline(comp, {})["duration"]
+    result = asyncio.run(renderer.render_composition(str(path), same_path, mode="preview",
+                                                     output_path=str(tmp_path / "ramp.mp4")))
+    assert result["duration"] == pytest.approx(expected, abs=0.07)

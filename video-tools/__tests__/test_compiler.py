@@ -101,7 +101,7 @@ def test_timebase_normalized_for_joins():
     assert "settb=AVTB" in plan.graph
     assert "concat=n=2:v=1:a=0,settb=AVTB" in plan.graph
     assert "concat=n=2:v=0:a=1,asettb=AVTB" in plan.graph
-    assert "xfade=transition=dissolve" in plan.graph
+    assert "xfade=transition=fade" in plan.graph            # dissolve is a crossfade
     # silent source: anullsrc must be format-normalized too, or acrossfade
     # rejects the fmt/timebase mismatch against decoded audio
     anull = [ln for ln in plan.graph.splitlines() if "anullsrc" in ln]
@@ -294,7 +294,8 @@ def test_canvas_scale_scales_positions_and_dims():
 def test_time_range_appends_trims():
     plan = compile_render(_comp([{"src": "a.mp4", "in": 0, "out": 8}]),
                           MEDIA, time_range=(2.0, 5.0))
-    assert "trim=start=2:end=5" in plan.graph
+    # The video in whole frames (30 fps), the audio in the same seconds.
+    assert "trim=start_frame=60:end_frame=150" in plan.graph
     assert "atrim=start=2:end=5" in plan.graph
     assert plan.duration == 3.0
 

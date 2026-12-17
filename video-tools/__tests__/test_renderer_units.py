@@ -26,7 +26,7 @@ _CFG = {"i": -14.0, "tp": -1.5, "lra": 11.0}
 
 
 def _measure_with_stderr(monkeypatch, tmp_path, stderr: str, cfg=None):
-    async def fake_run(args, timeout=0, heavy=True):
+    async def fake_run(args, timeout=0, heavy=True, claim=None):
         return 0, stderr
 
     monkeypatch.setattr(renderer, "run_ffmpeg", fake_run)
@@ -119,12 +119,12 @@ def test_render_budget_env_override(monkeypatch):
     assert fftools.render_budget_bytes() >= 1.5e9
 
 
-def test_render_budget_honors_cgroup_limit(monkeypatch):
+def test_render_budget_is_the_limit_less_the_server_and_a_capture(monkeypatch):
     monkeypatch.delenv("VIDEO_TOOLS_RENDER_BUDGET_MB", raising=False)
     monkeypatch.setattr(fftools, "_cgroup_memory_limit_bytes", lambda: 4e9)
-    assert fftools.render_budget_bytes() == 4e9 * 0.4
-    monkeypatch.setattr(fftools, "_cgroup_memory_limit_bytes", lambda: 2e9)
-    assert fftools.render_budget_bytes() == 2e9 * 0.6
+    assert fftools.render_budget_bytes() == 4e9 - fftools.SERVER_BYTES - fftools.CAPTURE_BYTES
+    monkeypatch.setattr(fftools, "_cgroup_memory_limit_bytes", lambda: 1e9)
+    assert fftools.render_budget_bytes() == fftools.MIN_BUDGET_BYTES
 
 
 def test_video_encode_args_strip_audio():
@@ -147,8 +147,19 @@ def test_the_manifest_lets_a_call_run_as_long_as_a_final_render():
     assert renderer.PREVIEW_TIMEOUT_S < renderer.FINAL_TIMEOUT_S
 
 
+def test_a_background_render_ends_before_the_platform_stops_keeping_the_tool_awake():
+    """The platform keeps a tool that says it is busy awake for at most the
+    manifest's tool_timeout_sec (more is dropped, so 3600 is the most): a
+    background render's own ceiling is no longer."""
+    import json
+
+    import jobs
+    manifest = json.loads((Path(__file__).parent.parent / "manifest.json").read_text())
+    assert jobs.JOB_MAX_S <= manifest["server"]["tool_timeout_sec"] <= 3600
+
+
 def test_a_lone_render_plans_against_the_whole_budget(monkeypatch):
     monkeypatch.delenv("VIDEO_TOOLS_RENDER_BUDGET_MB", raising=False)
     monkeypatch.setattr(fftools, "MAX_RENDERS", 2)
     monkeypatch.setattr(fftools, "_cgroup_memory_limit_bytes", lambda: 4 * 1024 ** 3)
-    assert round(fftools.render_budget_bytes() / 1e6) == 1718
+    assert round(fftools.render_budget_bytes() / 1e6) == 3399

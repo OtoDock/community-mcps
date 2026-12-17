@@ -144,12 +144,14 @@ def test_windowed_render_matches_single_on_offgrid_durations(
     import renderer
 
     windowed = []
-    real_segmented = renderer._render_segmented
+    real_plan = renderer.plan_segments
 
-    async def segmented(*a, segments, **kw):
-        windowed.append(len(segments))
-        return await real_segmented(*a, segments=segments, **kw)
-    monkeypatch.setattr(renderer, "_render_segmented", segmented)
+    def plan(*a, **kw):
+        segments = real_plan(*a, **kw)
+        if segments:
+            windowed.append(len(segments))
+        return segments
+    monkeypatch.setattr(renderer, "plan_segments", plan)
 
     monkeypatch.setenv("VIDEO_TOOLS_RENDER_BUDGET_MB", "100000")
     single = _run(renderer.render_composition(

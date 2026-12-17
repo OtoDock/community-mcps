@@ -28,6 +28,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 COPY *.py .
+COPY edit/*.py edit/
 # The manifest: a motion clip reads the call's ceiling from it (tool_timeout_sec).
 COPY manifest.json .
 # Vendored detection models (YuNet for smart_reframe — MIT, see models/README.md).
@@ -38,6 +39,10 @@ COPY models/ models/
 # is redistributed).
 RUN python -c "import color; color.emit_builtin_looks('/app/looks')" \
     && chmod -R a+r /app/looks
+
+# The state volume's mount point, owned by the runtime user: a new named
+# volume takes the folder's owner from the image.
+RUN mkdir -p /state && chown mcp:mcp /state
 
 USER mcp
 EXPOSE 8933

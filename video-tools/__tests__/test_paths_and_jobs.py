@@ -590,7 +590,7 @@ def test_safe_fs_is_the_platforms_own_copy_byte_for_byte():
     import hashlib
     here = Path(__file__).resolve().parents[1] / "safe_fs.py"
     assert hashlib.sha256(here.read_bytes()).hexdigest() == \
-        "c0ede48b6c28a23c9cae4aade72c068c6c83981b5d716a5be71c8beb30e99c53"
+        "33c0c514e8a2d5ecaae0d411c2beff4a3c053aba2a6af6d6900e80b30f4bf75d"
     platform = Path(__file__).resolve().parents[2].parent / "oto-dock" / "proxy" / "services" / "infra" / "safe_fs.py"
     if not platform.is_file():
         pytest.skip("no checkout of the platform beside this repository to compare with")
@@ -930,14 +930,14 @@ def _plan(tmp_path, out="ag/workspace/o.mp4") -> renderer.RenderPlan:
     return renderer.RenderPlan(
         mode="preview", out=f"/agents/{out}", resolved={}, media_info={}, issues=[],
         tmp=scratch, scale=1.0, time_range=None, crf=None, captions_ass=None,
-        captions_fontsdir=None, luts={}, duration=10.0)
+        captions_fontsdir=None, luts={})
 
 
 def test_a_job_runs_reports_and_answers_only_its_own_place(monkeypatch, tmp_path, fresh_jobs):
     release = asyncio.Event()
 
-    async def fake_run(plan, *, progress=None, cancelled=None, landing=None):
-        progress(42.0)
+    async def fake_run(plan, *, progress=None, cancelled=None, landing=None, peak=None, factor=1.0):
+        progress(42.0, "video", 10.0)
         await release.wait()
         return {"output": plan.out, "mode": "preview"}
     monkeypatch.setattr(renderer, "run_render", fake_run)
@@ -950,7 +950,7 @@ def test_a_job_runs_reports_and_answers_only_its_own_place(monkeypatch, tmp_path
     monkeypatch.setattr(jobs, "_resolve_path", resolve)
 
     async def main():
-        job = await jobs.start(_plan(tmp_path), lambda r: "Rendered (preview)")
+        job = jobs.start(_plan(tmp_path), lambda r: "Rendered (preview)")
         await asyncio.sleep(0.01)
         assert jobs.busy()
         mid = await jobs.status(job.id)
@@ -976,7 +976,7 @@ def test_a_background_job_holds_the_files_its_call_checked(monkeypatch, tmp_path
     clip = tmp_path / "clip.mp4"
     _clip(clip, seconds=1)
 
-    async def encode_later(plan, *, progress=None, cancelled=None, landing=None):
+    async def encode_later(plan, *, progress=None, cancelled=None, landing=None, peak=None, factor=1.0):
         _clip(tmp_path / "new.mp4", seconds=2)
         os.replace(tmp_path / "new.mp4", clip)
         with fftools.bound_files(["ffmpeg", "-i", str(clip), "-f", "null", "-"]):
@@ -987,7 +987,7 @@ def test_a_background_job_holds_the_files_its_call_checked(monkeypatch, tmp_path
     async def call():
         shared.begin_call()
         await fftools.probe(str(clip))
-        return await jobs.start(_plan(tmp_path), str)
+        return jobs.start(_plan(tmp_path), str)
 
     async def main():
         job = await asyncio.create_task(call())     # the call ends before its job runs
@@ -998,7 +998,7 @@ def test_a_background_job_holds_the_files_its_call_checked(monkeypatch, tmp_path
 
 
 def test_a_job_is_cancelled_its_plan_discarded(monkeypatch, tmp_path, fresh_jobs):
-    async def slow_run(plan, *, progress=None, cancelled=None, landing=None):
+    async def slow_run(plan, *, progress=None, cancelled=None, landing=None, peak=None, factor=1.0):
         await asyncio.sleep(30)
     monkeypatch.setattr(renderer, "run_render", slow_run)
 
@@ -1008,12 +1008,12 @@ def test_a_job_is_cancelled_its_plan_discarded(monkeypatch, tmp_path, fresh_jobs
 
     async def main():
         plan = _plan(tmp_path)
-        job = await jobs.start(plan, str)
+        job = jobs.start(plan, str)
         await asyncio.sleep(0.01)
         assert (await jobs.cancel(job.id))["state"] == "cancelled"
-        await asyncio.gather(job.task, return_exceptions=True)
+        # The answer comes after the job ended: its scratch is already gone.
+        assert job.task.done() and not plan.tmp.exists()
         assert (await jobs.status(job.id))["state"] == "cancelled"
-        assert not plan.tmp.exists()
     asyncio.run(main())
 
 
@@ -1022,7 +1022,7 @@ def test_a_cancel_after_the_file_landed_says_so_and_the_job_finishes(monkeypatch
     cancel then stops nothing, says so, and the job ends with its report."""
     report_go = asyncio.Event()
 
-    async def landed_then_report(plan, *, progress=None, cancelled=None, landing=None):
+    async def landed_then_report(plan, *, progress=None, cancelled=None, landing=None, peak=None, factor=1.0):
         landing()
         await report_go.wait()                # the probe and the loudness measure
         assert not cancelled()
@@ -1034,7 +1034,7 @@ def test_a_cancel_after_the_file_landed_says_so_and_the_job_finishes(monkeypatch
     monkeypatch.setattr(jobs, "_resolve_path", resolve)
 
     async def main():
-        job = await jobs.start(_plan(tmp_path), lambda r: "Rendered (preview)")
+        job = jobs.start(_plan(tmp_path), lambda r: "Rendered (preview)")
         await asyncio.sleep(0.01)
         answer = await jobs.cancel(job.id)
         assert answer == {"job_id": job.id, "state": "running", "output": "ag/workspace/o.mp4",
@@ -1047,19 +1047,19 @@ def test_a_cancel_after_the_file_landed_says_so_and_the_job_finishes(monkeypatch
 
 
 def test_a_fifth_waiting_job_and_an_output_on_a_machine_are_refused(monkeypatch, tmp_path, fresh_jobs):
-    async def slow_run(plan, *, progress=None, cancelled=None, landing=None):
+    async def slow_run(plan, *, progress=None, cancelled=None, landing=None, peak=None, factor=1.0):
         await asyncio.sleep(30)
     monkeypatch.setattr(renderer, "run_render", slow_run)
 
     async def main():
-        started = [await jobs.start(_plan(tmp_path), str)]
+        started = [jobs.start(_plan(tmp_path), str)]
         await asyncio.sleep(0.01)            # the first takes its turn and runs
-        started += [await jobs.start(_plan(tmp_path), str) for _ in range(jobs.MAX_WAITING)]
+        started += [jobs.start(_plan(tmp_path), str) for _ in range(jobs.MAX_WAITING)]
         assert [j.state for j in started] == ["running"] + ["waiting"] * jobs.MAX_WAITING
         with pytest.raises(ValueError, match="already wait"):
-            await jobs.start(_plan(tmp_path), str)
+            jobs.start(_plan(tmp_path), str)
         with pytest.raises(ValueError, match="on a computer"):
-            await jobs.start(_plan(tmp_path, ".remote-host-cache/s1/o.mp4"), str)
+            jobs.start(_plan(tmp_path, ".remote-host-cache/s1/o.mp4"), str)
         for j in started:
             j.task.cancel()
         await asyncio.gather(*(j.task for j in started), return_exceptions=True)
@@ -1083,6 +1083,13 @@ def test_the_manifest_declares_it_and_names_the_platform_its_paths_need():
     manifest = json.loads((root / "manifest.json").read_text())
     assert manifest["server"]["busy_endpoint"] == "/busy"
     assert manifest["platform_min_version"] == "1.7.0"
+
+
+def test_the_catalog_lists_the_manifest_version():
+    root = Path(__file__).parent.parent
+    manifest = json.loads((root / "manifest.json").read_text())
+    if not (root.parent / "registry.json").exists():
+        pytest.skip("no catalog registry beside the entry (the image carries the entry alone)")
     registry = json.loads((root.parent / "registry.json").read_text())
     entry = next(m for m in registry["mcps"] if m["name"] == "video-tools")
     assert entry["version"] == manifest["version"]
@@ -1129,13 +1136,14 @@ def test_a_render_takes_its_name_only_when_it_succeeded(tmp_path, monkeypatch):
 
     async def main():
         plan = await renderer.plan_render(str(comp_path), same_path, output_path=str(out))
-        return await renderer.run_render(plan, progress=seen.append)
+        return await renderer.run_render(plan, progress=lambda percent, step, left: seen.append(percent))
     result = asyncio.run(main())
     assert result["output"] == str(out) and out.exists()
     assert seen and max(seen) <= 99.0
     assert not list(mount.glob(".out.mp4.*.partial"))
     # The encode never named the output, nor the source: descriptors only.
-    encode = next(c for c in commands if c[0] == fftools.FFMPEG and "-filter_complex_script" in c)
+    # The audio pass comes first; the last pass writes the output.
+    encode = [c for c in commands if c[0] == fftools.FFMPEG and "-filter_complex_script" in c][-1]
     assert not [a for a in encode if str(mount) in a]
     assert encode[-1].startswith("/proc/self/fd/") and encode[-3:-1] == ["-f", "mp4"]
 
@@ -1616,22 +1624,30 @@ def test_a_run_the_system_ends_for_memory_says_what_to_do(monkeypatch, tmp_path)
     monkeypatch.setattr(fftools, "FFMPEG", str(killed))
     # The test's own program is no file of the mount.
     monkeypatch.setenv("VIDEOTOOLS_WRITE_ROOT", str(tmp_path / "mount"))
+    # No cgroup that says a limit: the sentence alone (the numbers are in
+    # test_memory_answers.py).
+    monkeypatch.setattr(fftools, "CGROUP_DIR", tmp_path / "no-cgroup")
     with pytest.raises(fftools.FFmpegError) as err:
         asyncio.run(fftools.run_ffmpeg(["-version"]))
     assert str(err.value) == fftools.OUT_OF_MEMORY
 
 
 def test_a_stuck_read_in_colour_matching_ends(monkeypatch, tmp_path):
+    """Each frame's decode has its own limit, and one that never ends reads
+    like an unreadable frame: no frame at all is a plain error."""
     import colormatch
-    clip = tmp_path / "x.mp4"
-    clip.write_bytes(b"x")
+    import fftools
 
-    def stuck(*a, **kw):
-        assert kw.get("timeout")
-        raise subprocess.TimeoutExpired(a[0], kw["timeout"])
-    monkeypatch.setattr(subprocess, "run", stuck)
-    with pytest.raises(ValueError, match="frame size"):
-        colormatch._frame_size(str(clip))
+    async def probe(path):
+        return {"streams": [{"codec_type": "video", "width": 320, "height": 180}]}
+
+    async def stuck(args, **kw):
+        assert kw.get("timeout") == colormatch._FRAME_TIMEOUT_S
+        raise fftools.FFmpegTimeout("ffmpeg timed out after 60s")
+    monkeypatch.setattr(fftools, "probe", probe)
+    monkeypatch.setattr(fftools, "run_ffmpeg", stuck)
+    with pytest.raises(ValueError, match="could not read frames"):
+        asyncio.run(colormatch._grab_frames(str(tmp_path / "x.mp4"), [0.2, 0.4]))
 
 
 def test_a_job_past_its_ceiling_fails_and_frees_the_tool(monkeypatch, tmp_path):
@@ -1646,10 +1662,10 @@ def test_a_job_past_its_ceiling_fails_and_frees_the_tool(monkeypatch, tmp_path):
         await asyncio.sleep(30)
     monkeypatch.setattr(renderer, "run_render", endless)
     monkeypatch.setattr(renderer, "discard", lambda plan: None)
-    plan = type("P", (), {"out": str(tmp_path / "out.mp4")})()
+    plan = type("P", (), {"mode": "preview", "report": None, "out": str(tmp_path / "out.mp4")})()
 
     async def main():
-        job = await jobs.start(plan, lambda result: "")
+        job = jobs.start(plan, lambda result: "")
         await asyncio.sleep(0.6)
         return job
     job = asyncio.run(main())
@@ -1673,10 +1689,10 @@ def test_a_finished_file_not_sent_on_says_so(monkeypatch, tmp_path):
         return False
     monkeypatch.setattr(renderer, "run_render", done)
     monkeypatch.setattr(jobs, "_notify_file_written", not_sent)
-    plan = type("P", (), {"out": out})()
+    plan = type("P", (), {"mode": "preview", "report": None, "out": out})()
 
     async def main():
-        job = await jobs.start(plan, lambda result: "Rendered")
+        job = jobs.start(plan, lambda result: "Rendered")
         await job.task
         return job
     job = asyncio.run(main())

@@ -235,12 +235,14 @@ def test_segmented_render_bounds_memory_and_matches_single_pass(
     # A render that succeeded leaves nothing to do about memory: no warning.
     assert not any("memory" in w["message"] for w in seg["warnings"]), seg["warnings"]
     # Each window claims its own estimate from the shared budget.
-    from compiler import estimate_window_bytes, plan_segments
+    from windows import estimate_window_bytes, plan_segments
     resolved, media_info, _ = _run(renderer.prepare(
         comp_mod.load_composition(str(path)), same_path))
     windows = plan_segments(resolved, media_info, 40e6)
     assert len(windows) > 1
-    assert claims == [estimate_window_bytes(resolved, media_info, a, b) for a, b in windows]
+    # The audio pass claims first, then each window.
+    assert claims == [renderer.AUDIO_CLAIM_BYTES] + [
+        estimate_window_bytes(resolved, media_info, a, b) for a, b in windows]
 
     assert abs(seg["duration"] - single["duration"]) < 0.1
     assert abs(seg["duration"] - 48.0) < 0.2
@@ -1478,18 +1480,18 @@ def test_render_blurred_returns_through_the_source_matrix(edit_assets):
 
 def test_match_sampler_reads_in_the_declared_space(edit_assets):
     import colormatch
-    tagged = colormatch._grab_frames(str(edit_assets["tagged"]), [0.2])[0]
+    tagged = asyncio.run(colormatch._grab_frames(str(edit_assets["tagged"]), [0.2]))[0]
     b, g, r = (int(v) for v in tagged[tagged.shape[0] // 2, tagged.shape[1] // 2])
     assert r < 6 and b < 6 and g > 240, (b, g, r)
-    raw = colormatch._grab_frames(str(edit_assets["untagged"]), [0.2])[0]
+    raw = asyncio.run(colormatch._grab_frames(str(edit_assets["untagged"]), [0.2]))[0]
     b0, g0, r0 = (int(v) for v in raw[raw.shape[0] // 2, raw.shape[1] // 2])
     assert r0 > 10 or b0 > 10, (b0, g0, r0)          # the 601 read of 709 green
-    head = colormatch._grab_frames(str(edit_assets["untagged"]), [0.2], _PIN709)[0]
+    head = asyncio.run(colormatch._grab_frames(str(edit_assets["untagged"]), [0.2], _PIN709))[0]
     b1, g1, r1 = (int(v) for v in head[head.shape[0] // 2, head.shape[1] // 2])
     assert r1 < 6 and b1 < 6 and g1 > 240, (b1, g1, r1)
     assert tagged.shape[1] <= 480
     with pytest.raises(ValueError):
-        colormatch._grab_frames(str(edit_assets["tagged"]), [50.0])
+        asyncio.run(colormatch._grab_frames(str(edit_assets["tagged"]), [50.0]))
 
 
 def test_pq_convert_absolute_mapping(assets, edit_assets):

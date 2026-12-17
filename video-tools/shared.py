@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 import unicodedata
 from typing import BinaryIO
@@ -31,6 +32,10 @@ PROXY_URL = os.environ.get("PROXY_URL", "")
 # `/agents` is the canonical mount point inside the container (declared in
 # docker-compose.yml). Hardcoded — not a config knob.
 MOUNT_AGENTS_DIR = "/agents"
+# The tool's own records (render jobs, the speed history, newer copies of
+# yt-dlp): its named volume (docker-compose.yml), never a person's folder. It
+# lasts through a sleep, a restart and an update of the tool.
+STATE_DIR = os.environ.get("VIDEO_TOOLS_STATE_DIR", "/state")
 # A remote machine's file the proxy pulled for one session, and the slugs an
 # answer may name.
 HOST_CACHE_SEGMENT = ".remote-host-cache"
@@ -544,6 +549,20 @@ def safe_write_bytes(container_path: str, data: bytes) -> None:
         fh.write(data)
 
 
+def safe_make_folder_of(container_path: str) -> None:
+    """The folder an output lands in, made beneath the mount when it is
+    missing, no component followed. A render makes it in its fast half, so a
+    place that cannot hold the file fails before the work, not after it.
+    Blocking: a thread runs it."""
+    root, rel = _rel_beneath_root(container_path)
+    try:
+        safe_fs.mkdirs_beneath(root, os.path.dirname(rel))
+    except OSError as exc:
+        raise PermissionError(
+            f"Cannot write '{_to_agents_relative(container_path)}': {exc.strerror}"
+        ) from None
+
+
 LANDED_GONE = "{name} was written, but it was gone before this answer was made. Run the call again."
 
 
@@ -752,3 +771,121 @@ async def _push_image_preview(image_bytes: bytes, mime: str, caption: str = ""):
             )
     except Exception as exc:
         logger.warning(f"Image preview push failed (non-fatal): {exc}")
+
+
+class Stopped(Exception):
+    """Work in a thread saw its call's cancel and ended early."""
+
+
+class Stop:
+    """A cancelled call's word to its work in a thread. A frame loop checks
+    it once a frame (``check``); a library with its own stop is hooked to
+    it (``on_set``)."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._hooks: list = []
+
+    def set(self) -> None:
+        with self._lock:
+            self._event.set()
+            hooks, self._hooks = self._hooks, []
+        for hook in hooks:
+            hook()
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def check(self) -> None:
+        if self._event.is_set():
+            raise Stopped
+
+    def on_set(self, hook) -> None:
+        with self._lock:
+            if not self._event.is_set():
+                self._hooks.append(hook)
+                return
+        hook()
+
+
+async def in_thread_until_cancelled(fn, *args, **kwargs):
+    """``fn(*args, stop=Stop(), **kwargs)`` in a thread. A cancel of the
+    call sets the stop and waits for ``fn`` to see it before it goes on, so
+    no work of a cancelled call keeps running."""
+    stop = Stop()
+    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, stop=stop, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        stop.set()
+        with contextlib.suppress(BaseException):
+            await work
+        raise
+
+
+def say_seconds(seconds: float) -> str:
+    """A length of time as a person reads it: 40 s, 3 min, 1 h 20 min."""
+    seconds = max(0, round(seconds))
+    if seconds < 90:
+        return f"{seconds} s"
+    minutes = round(seconds / 60)
+    return f"{minutes} min" if minutes < 90 else f"{minutes // 60} h {minutes % 60} min"
+
+
+def call_progress(every: float = 2.0):
+    """A sync ``progress(percent, step, seconds_left)`` that sends MCP
+    progress notifications on this call's own stream, at most once per
+    ``every`` seconds and on each new step; None when the call asked for
+    none. A notification is a courtesy: one that fails is dropped."""
+    try:
+        from mcp.server.lowlevel.server import request_ctx
+
+        ctx = request_ctx.get()
+    except LookupError:
+        return None
+    token = getattr(ctx.meta, "progressToken", None) if ctx.meta is not None else None
+    if token is None:
+        return None
+    loop = asyncio.get_running_loop()
+    last = {"at": 0.0, "step": None}
+
+    async def send(percent: float, message: str) -> None:
+        try:
+            await ctx.session.send_progress_notification(
+                token, percent, 100.0, message=message, related_request_id=ctx.request_id)
+        except Exception:  # noqa: BLE001  # progress is a courtesy; the work goes on
+            logger.debug("progress note not sent", exc_info=True)
+
+    def report(percent: float, step: str, left: float) -> None:
+        now = time.monotonic()
+        if step == last["step"] and now - last["at"] < every:
+            return
+        last.update(at=now, step=step)
+        loop.create_task(send(percent, f"{step}, {percent:.0f}%, about {say_seconds(left)} left"))
+    return report
+
+
+PICTURE_EXTS = (".png", ".jpg", ".jpeg")
+
+
+async def picture_output(raw_path: str) -> str:
+    """Where a tool saves a picture it also shows: judged as a write before
+    any work, and a .png or .jpg name."""
+    if not str(raw_path).lower().endswith(PICTURE_EXTS):
+        raise ValueError("output_path must end in .png or .jpg")
+    return await _resolve_path(raw_path, writing=True)
+
+
+def write_picture(path: str, png: bytes) -> None:
+    """A PNG saved at ``path``, as a JPEG when its name says so. Blocking."""
+    if path.lower().endswith((".jpg", ".jpeg")):
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.open(io.BytesIO(png)).convert("RGB").save(buf, format="JPEG", quality=90)
+        png = buf.getvalue()
+    safe_write_bytes(path, png)
+

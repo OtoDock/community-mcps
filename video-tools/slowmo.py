@@ -48,8 +48,10 @@ CACHE_MAX_BYTES = int(
 
 
 def native_sufficient(src_fps: float, speed: float, timeline_fps: float) -> bool:
-    """True when retimed native frames already fill the timeline rate."""
-    return bool(src_fps) and src_fps * speed >= timeline_fps - 0.01
+    """True when retimed native frames already fill the timeline rate. A
+    camera's 1000/1001 rate counts as its round one: 59.94 fps fills a
+    60 fps need."""
+    return bool(src_fps) and src_fps * speed * 1001 / 1000 >= timeline_fps - 0.01
 
 
 def cache_key(src: str, span: tuple[float, float], speed: float,

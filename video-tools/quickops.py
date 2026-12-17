@@ -40,12 +40,14 @@ from fftools import (
 )
 from shared import (
     LANDED_GONE,
+    Stop,
     _normalize_operations,
     _notify_file_written,
     _on_a_computer,
     _op_type,
     _resolve_path,
     _to_agents_relative,
+    in_thread_until_cancelled,
     landed_size_mb,
     open_capture,
     place_file,
@@ -431,9 +433,9 @@ async def _op_smart_reframe(src: str, base, op: dict):
         # subject and hard-pulling if it nears the frame edge. Track
         # within one shot — a cut in the span loses the target.
         import track as track_mod
-        from compiler import piecewise
+        from edit.keyframes import piecewise
         smoothness = min(1.0, max(0.0, float(op.get("smoothness", 0.7))))
-        result = await asyncio.to_thread(
+        result = await in_thread_until_cancelled(
             track_mod.track_span_full, src, track_box,
             float(op.get("track_start", 0.0)), None)
         smoothed = track_mod.smooth_path(result["points"],
@@ -466,10 +468,10 @@ async def _op_smart_reframe(src: str, base, op: dict):
     # framings into one averaged crop (bad), while an extra split just yields
     # another static segment (harmless).
     threshold = float(op.get("threshold", 15.0))
-    shots = await asyncio.to_thread(analysis._detect_shots, src, threshold)
+    shots = await in_thread_until_cancelled(analysis._detect_shots, src, threshold)
     if not shots:
         shots = [(0.0, media_duration(info))]
-    segments = await asyncio.to_thread(
+    segments = await in_thread_until_cancelled(
         reframe.plan_segments, src, shots, w, h, W, H)
     x_expr = reframe.step_expr(segments, "x")
     y_expr = reframe.step_expr(segments, "y")
@@ -495,8 +497,6 @@ def _op_box(op: dict, key: str = "box") -> list[float]:
 async def _op_blur_faces(src: str, base, op: dict):
     """YuNet per frame + ±3-frame union smoothing → gaussian/pixelate.
     Privacy op: single-frame detector dropouts stay covered."""
-    import asyncio as _aio
-
     import reframe
     import track as track_mod
 
@@ -510,7 +510,7 @@ async def _op_blur_faces(src: str, base, op: dict):
     W, H = int(vs["width"]), int(vs["height"])
     has_audio = audio_stream(info) is not None
 
-    def detect_all() -> list[list]:
+    def detect_all(stop: Stop) -> list[list]:
         import cv2
 
         det = reframe._detector(W, H)
@@ -518,6 +518,7 @@ async def _op_blur_faces(src: str, base, op: dict):
         cap = open_capture(src)
         try:
             while True:
+                stop.check()
                 t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
                 ok, frame = cap.read()
                 if not ok:
@@ -530,7 +531,7 @@ async def _op_blur_faces(src: str, base, op: dict):
             cap.release()
         return per_frame
 
-    per_frame = await _aio.to_thread(detect_all)
+    per_frame = await in_thread_until_cancelled(detect_all)
     hits = sum(1 for boxes in per_frame if boxes)
     if not hits:
         raise ValueError("no faces detected in the range — nothing to blur")
@@ -549,7 +550,6 @@ async def _op_blur_faces(src: str, base, op: dict):
 async def _op_blur_region(src: str, base, op: dict):
     """Tracked blur patch (plates/logos/bystanders): follow the given box
     and blur what it covers."""
-    import asyncio as _aio
     import bisect
 
     import track as track_mod
@@ -559,7 +559,7 @@ async def _op_blur_region(src: str, base, op: dict):
     end = op.get("end")
     info = await probe(src)
     has_audio = audio_stream(info) is not None
-    result = await _aio.to_thread(
+    result = await in_thread_until_cancelled(
         track_mod.track_span, src, box, start,
         float(end) if end is not None else None)
     smoothed = track_mod.smooth_path(result["points"], 0.3)
@@ -653,8 +653,7 @@ async def _op_match_color(src: str, base, op: dict):
     c = await _contract(src, info)
     rc = await _contract(ref_path)
     cube = str(base) + ".cube"
-    await asyncio.to_thread(
-        colormatch.generate_match_lut,
+    await colormatch.generate_match_lut(
         src, colormatch.sample_window(tt, 0.0, max(0.0, dur - 0.05)),
         ref_path, colormatch.sample_window(ref_time, 0.0, ref_time + 0.15),
         cube, strength,
@@ -802,8 +801,8 @@ async def _op_loudnorm(src: str, base, op: dict):
     if got:
         note += (f"\n  delivered: {float(got['input_i']):.1f} LUFS · "
                  f"{float(got['input_tp']):+.1f} dBTP · LRA {float(got['input_lra']):.1f} LU "
-                 "(measured on the encoded 48 kHz AAC; the codec adds up to "
-                 "~1 dB of true-peak overshoot)")
+                 "(measured on the encoded 48 kHz AAC; the codec can add 1 to 1.5 dB "
+                 "of true-peak overshoot)")
     return out, note
 
 

@@ -33,15 +33,21 @@ from pathlib import Path
 
 import captions as captions_mod
 import color as color_mod
+import edit
+import slowmo as slowmo_mod
 import speedramp as speedramp_mod
+from edit.rules import in_range as _num
+from edit.rules import issue as _issue
+from shared import _op_type
 
 SCHEMA_VERSION = 1
 
 TRACK_KINDS = ("video", "overlay", "audio")
 
 # ffmpeg xfade transition names (7.x set) + "cut" as the explicit no-transition.
+# ``dissolve`` and ``pixel_dissolve`` are ours (transitions.XFADE_NAMES).
 XFADE_TRANSITIONS = frozenset({
-    "fade", "fadeblack", "fadewhite", "fadegrays", "distance", "dissolve",
+    "fade", "fadeblack", "fadewhite", "fadegrays", "distance", "dissolve", "pixel_dissolve",
     "pixelize", "radial", "hblur", "zoomin",
     "wipeleft", "wiperight", "wipeup", "wipedown",
     "wipetl", "wipetr", "wipebl", "wipebr",
@@ -62,7 +68,7 @@ XFADE_TRANSITIONS = frozenset({
 PRESET_TRANSITIONS = ("whip_pan", "zoom_punch", "flash_cut", "glitch",
                       "spin", "shake", "zoom_out", "zoom_in")
 # Overlapping wow presets: xfade core (normal overlap semantics) + edge fx.
-XFADE_PRESET_TRANSITIONS = ("whip_left", "whip_right", "luma_wipe")
+XFADE_PRESET_TRANSITIONS = ("whip_left", "whip_right", "luma_wipe", "defocus")
 
 CAPTION_POSITIONS = ("lower_third", "center", "top")
 CAPTION_KEYS = ("source", "preset", "position", "font_size", "highlight_color",
@@ -73,7 +79,7 @@ FIT_MODES = ("cover", "contain")
 
 _CLIP_KEYS = {
     "src", "image", "fill", "in", "out", "start", "duration", "speed",
-    "speed_ramp", "fit", "transform", "color", "transition_in", "volume_db",
+    "speed_ramp", "fit", "color", "transition_in", "volume_db",
     "mute", "gain_db", "fade_in", "fade_out", "duck", "effects", "mask",
     "label", "stabilize", "interpolate", "audio", "vignette", "grain",
     "sharpen", "motion_blur", "audio_fade_in", "audio_fade_out",
@@ -100,7 +106,6 @@ _COMPRESS_BOUNDS = {"threshold_db": (-60, 0), "ratio": (1, 20),
 
 # Mirrors stab.PRESETS (kept local: this module stays import-light).
 STAB_STRENGTHS = ("low", "medium", "high")
-_TRANSFORM_KEYS = {"scale", "pos", "opacity", "rotate", "keyframes"}
 
 # Overlay-clip effects (keying only makes sense where alpha survives).
 EFFECT_TYPES = ("chromakey", "colorkey", "despill")
@@ -281,104 +286,9 @@ def compute_timeline(comp: dict, media_info: dict | None = None) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _issue(issues: list, level: str, where: str, message: str) -> None:
-    issues.append({"level": level, "where": where, "message": message})
-
-
-def _num(value, lo, hi) -> bool:
-    try:
-        return lo <= float(value) <= hi
-    except (TypeError, ValueError):
-        return False
-
-
-def _validate_keyframes(kfs, where: str, issues: list, is_overlay: bool) -> None:
-    if not isinstance(kfs, list) or len(kfs) < 2:
-        _issue(issues, "error", where, "keyframes need a list of ≥2 entries")
-        return
-    animated: set[str] = set()
-    for kf in kfs:
-        if isinstance(kf, dict):
-            animated |= set(kf) & {"scale", "pos"}
-    if not animated:
-        _issue(issues, "error", where,
-               "keyframes must animate scale and/or pos: [{t, scale?, pos?}, …]")
-        return
-    if is_overlay and "scale" in animated:
-        _issue(issues, "error", where,
-               "overlay scale keyframes are not supported — animate pos, or "
-               "bake the zoom into the overlay media")
-        return
-    last_t = -1.0
-    for i, kf in enumerate(kfs):
-        w = f"{where}[{i}]"
-        if not isinstance(kf, dict) or not _num(kf.get("t"), 0, 86400):
-            _issue(issues, "error", w, "each keyframe needs t ≥ 0 (clip-local seconds)")
-            return
-        if float(kf["t"]) <= last_t:
-            _issue(issues, "error", w, "keyframe t values must be increasing")
-            return
-        last_t = float(kf["t"])
-        missing = animated - set(kf)
-        if missing:
-            _issue(issues, "error", w,
-                   f"animated properties must appear in EVERY keyframe "
-                   f"(missing {sorted(missing)})")
-            return
-        if "scale" in kf:
-            lo = 1.0 if not is_overlay else 0.05
-            if not _num(kf["scale"], lo, 8.0):
-                _issue(issues, "error", w,
-                       f"keyframe scale must be {lo}–8.0"
-                       + (" (zoompan cannot zoom below 1 on base clips)"
-                          if not is_overlay else ""))
-        if "pos" in kf:
-            pos = kf["pos"]
-            if (not isinstance(pos, (list, tuple)) or len(pos) != 2
-                    or not all(_num(v, -8192, 8192) for v in pos)):
-                _issue(issues, "error", w, "keyframe pos must be [x, y]")
-
-
-def _validate_transform(tr: dict, where: str, issues: list, is_overlay: bool) -> None:
-    if not isinstance(tr, dict):
-        _issue(issues, "error", where, "transform must be an object")
-        return
-    unknown = set(tr) - _TRANSFORM_KEYS
-    if unknown:
-        _issue(issues, "warning", where,
-               f"unknown transform keys ignored: {sorted(unknown)} "
-               f"(accepted: {sorted(_TRANSFORM_KEYS)})")
-    if "keyframes" in tr and tr["keyframes"] is not None:
-        _validate_keyframes(tr["keyframes"], where + ".keyframes", issues, is_overlay)
-        for static in ("scale", "pos"):
-            if static in tr:
-                _issue(issues, "error", where,
-                       f"static '{static}' conflicts with keyframes — "
-                       "put the starting value in the first keyframe instead")
-    if "rotate" in tr:
-        if not is_overlay:
-            _issue(issues, "error", where,
-                   "rotate is supported on overlay clips only")
-        elif not _num(tr["rotate"], -360, 360):
-            _issue(issues, "error", where, "rotate must be -360–360 degrees")
-    if "scale" in tr and not _num(tr["scale"], 0.05, 8.0):
-        _issue(issues, "error", where, "transform.scale must be 0.05–8.0")
-    if not is_overlay and _num(tr.get("scale", 1.0), 0.05, 8.0) and float(tr.get("scale", 1.0)) < 1.0:
-        _issue(issues, "warning", where,
-               "base-clip scale < 1.0 leaves background bars — intended?")
-    pos = tr.get("pos")
-    if pos is not None:
-        if (not isinstance(pos, (list, tuple)) or len(pos) != 2
-                or not all(_num(v, -8192, 8192) for v in pos)):
-            _issue(issues, "error", where,
-                   "transform.pos must be [x, y] pixel offsets of the clip "
-                   "CENTER from the canvas center")
-    if "opacity" in tr:
-        if not _num(tr["opacity"], 0.0, 1.0):
-            _issue(issues, "error", where, "transform.opacity must be 0–1")
-        elif not is_overlay:
-            _issue(issues, "warning", where,
-                   "opacity on a base clip blends against the background color")
+def _clip_keys() -> set:
+    """The clip keys the schema accepts: its own and the edit modules'."""
+    return _CLIP_KEYS | edit.CLIP_KEYS
 
 
 def _validate_color_field(spec, where: str, issues: list, exists=None, *,
@@ -644,13 +554,13 @@ def _validate_finish(container: dict, where: str, issues: list,
 
 def _validate_clip(clip: dict, kind: str, where: str, issues: list,
                    exists=None, media_info: dict | None = None,
-                   project_fps: float = 30.0) -> None:
+                   project_fps: float = 30.0, project: dict | None = None) -> None:
     if not isinstance(clip, dict):
         _issue(issues, "error", where, "clip must be an object")
         return
     if "fill" in clip and not color_mod.is_colour(clip["fill"]):
         _issue(issues, "error", where, "fill must be a colour, such as #0a0a12 or black")
-    unknown = set(clip) - _CLIP_KEYS
+    unknown = set(clip) - _clip_keys()
     own = sorted(k for k in unknown if isinstance(k, str) and k.startswith("_"))
     if own:
         # The renderer's own keys name files it staged: never from a file.
@@ -708,60 +618,8 @@ def _validate_clip(clip: dict, kind: str, where: str, issues: list,
     # The slowest point the clip reaches — a ramp's slow endpoint drives the
     # interpolate/judder checks exactly like a constant slow speed would.
     eff_slow = float(speed) if _num(speed, 0.1, 4.0) else 1.0
-    ramp = clip.get("speed_ramp")
-    if ramp is not None:
-        where_r = where + ".speed_ramp"
-        if kind != "video":
-            _issue(issues, "error", where_r,
-                   "speed_ramp applies to base-track clips only")
-        elif skind != "media":
-            _issue(issues, "error", where_r,
-                   "speed_ramp needs a media 'src' clip")
-        elif not isinstance(ramp, dict) or not {"from", "to"} <= set(ramp):
-            _issue(issues, "error", where_r,
-                   'speed_ramp must be {"from": 1.0, "to": 0.25, "curve": '
-                   '"linear|ease_in|ease_out"} — compiled as '
-                   f"{speedramp_mod.SEGMENTS} constant-speed segments")
-        else:
-            ok = True
-            for k in ("from", "to"):
-                if not _num(ramp.get(k), 0.1, 4.0):
-                    _issue(issues, "error", where_r, f"'{k}' must be 0.1–4.0")
-                    ok = False
-            if ramp.get("curve", "linear") not in speedramp_mod.RAMP_CURVES:
-                _issue(issues, "error", where_r,
-                       f"curve must be one of {speedramp_mod.RAMP_CURVES}")
-            unknown = set(ramp) - {"from", "to", "curve"}
-            if unknown:
-                _issue(issues, "warning", where_r,
-                       f"unknown speed_ramp keys ignored: {sorted(unknown)}")
-            if "speed" in clip:
-                _issue(issues, "error", where_r,
-                       "speed_ramp replaces 'speed' — remove one of the two")
-            tr_kfs = (clip.get("transform") or {})
-            if isinstance(tr_kfs, dict) and tr_kfs.get("keyframes"):
-                _issue(issues, "error", where_r,
-                       "speed_ramp cannot combine with transform.keyframes — "
-                       "keyframes are clip-local output time and the "
-                       "segmentation would restart the motion in every "
-                       "segment")
-            col_m = clip.get("color")
-            if isinstance(col_m, dict) and col_m.get("match") is not None:
-                _issue(issues, "error", where_r,
-                       "speed_ramp cannot combine with color.match — match "
-                       "the shot first (edit_video op match_color), then "
-                       "ramp the matched file")
-            if ok:
-                lo = min(float(ramp["from"]), float(ramp["to"]))
-                eff_slow = min(eff_slow, lo)
-                if float(ramp["from"]) == float(ramp["to"]):
-                    _issue(issues, "warning", where_r,
-                           "from == to is a constant speed — use 'speed'")
-                if lo < 0.5 and not clip.get("mute"):
-                    _issue(issues, "warning", where_r,
-                           "ramping below 0.5x — the audio steps through "
-                           "tempo changes at each segment; mute the clip and "
-                           "lay music over the ramp")
+    if clip.get("speed_ramp") is not None:
+        eff_slow = speedramp_mod.validate(clip, kind, skind, where + ".speed_ramp", issues, eff_slow)
 
     interp = clip.get("interpolate")
     if interp is not None:
@@ -782,10 +640,10 @@ def _validate_clip(clip: dict, kind: str, where: str, issues: list,
             and media_info is not None):
         src_fps = float((media_info.get(clip.get("src")) or {}).get("fps") or 0)
         needed = project_fps / eff_slow
-        if src_fps and src_fps < needed - 0.01:
+        if src_fps and not slowmo_mod.native_sufficient(src_fps, eff_slow, project_fps):
             _issue(issues, "warning", where,
-                   f"speed {eff_slow:g} needs {needed:.0f} fps of source motion "
-                   f"but '{clip.get('src')}' has {src_fps:.0f} — frames will "
+                   f"speed {eff_slow:g} needs {needed:.1f} fps of source motion "
+                   f"but '{clip.get('src')}' has {src_fps:.1f} — frames will "
                    "duplicate (judder). Set interpolate: 'flow' (best, slow "
                    "first render) or 'blend' (fast, motion-smear), or shoot "
                    "60/120 fps for planned slow motion")
@@ -858,9 +716,9 @@ def _validate_clip(clip: dict, kind: str, where: str, issues: list,
         elif exists is not None and not exists(mask["image"]):
             _issue(issues, "error", where, f"mask image not found: {mask['image']}")
 
-    if "transform" in clip and clip["transform"] is not None:
-        _validate_transform(clip["transform"], where + ".transform", issues,
-                            is_overlay=(kind == "overlay"))
+    for validate_keys in edit.CLIP_VALIDATORS:
+        validate_keys(clip, kind, where, issues, exists=exists, media_info=media_info,
+                      project=project)
     if kind != "audio":
         _validate_color_field(
             clip.get("color"), where + ".color", issues, exists,
@@ -1131,7 +989,8 @@ def validate(comp: dict, exists=None, media_info: dict | None = None) -> list[di
         for ci, clip in enumerate(clips):
             _validate_clip(clip, track["kind"], f"{where_t}.clips[{ci}]",
                            issues, exists, media_info,
-                           project_fps=float(fps) if _num(fps, 1, 120) else 30.0)
+                           project_fps=float(fps) if _num(fps, 1, 120) else 30.0,
+                           project=proj)
 
     if video_tracks and not video_tracks[0].get("clips"):
         _issue(issues, "error", "tracks", "the base video track has no clips")
@@ -1172,7 +1031,7 @@ def validate(comp: dict, exists=None, media_info: dict | None = None) -> list[di
                            f"transition duration {tdur}s must be shorter than "
                            f"both neighbors (shortest offers {room:.2f}s"
                            + ("; for a ramped clip that is its edge segment, "
-                              "1/6 of the clip)"
+                              "a sixth of its source span or less)"
                               if room != min(base[i - 1]["duration"],
                                              entry["duration"]) else ")"))
             # Preset transitions carry no overlap (not in entry["transition"])
@@ -1187,7 +1046,7 @@ def validate(comp: dict, exists=None, media_info: dict | None = None) -> list[di
                                f"'{tr['type']}' needs {half:.2f}s of styling on "
                                f"each side of the cut — a neighbor offers only "
                                f"{room:.2f}s (for a ramped clip that is its "
-                               "edge segment, 1/6 of the clip)")
+                               "edge segment, a sixth of its source span or less)")
             total = tl["duration"]
             for ti, track in enumerate(tracks):
                 if track.get("kind") in ("overlay", "audio"):
@@ -1348,14 +1207,17 @@ def _merge_patch(target: dict, patch: dict) -> None:
             target[k] = copy.deepcopy(v)
 
 
+# The schema's own edit ops (an edit module adds its own: edit.OPS).
+OPERATIONS = ("set_project", "add_track", "remove_track", "add_clip", "update_clip",
+              "remove_clip", "move_clip", "set_transition", "set_captions", "set_audio_master")
+
+
 def apply_operations(comp: dict, operations: list[dict]) -> tuple[dict, list[str]]:
     """Apply edit operations sequentially; continue on per-op errors.
 
     Returns ``(comp, results)`` where each result line is either
     ``ok: <summary>`` or ``error: <what went wrong>``.
     """
-    from shared import _op_type  # late import: shared pulls httpx
-
     results: list[str] = []
     for op in operations:
         kind = _op_type(op)
@@ -1414,7 +1276,7 @@ def apply_operations(comp: dict, operations: list[dict]) -> tuple[dict, list[str
                 if patch is None:
                     # A flat op: the clip's own fields beside track and index
                     # (an app's button sends plain fields, never an object).
-                    patch = {k: v for k, v in op.items() if k in _CLIP_KEYS}
+                    patch = {k: v for k, v in op.items() if k in _clip_keys()}
                 if not isinstance(patch, dict) or not patch:
                     raise CompositionError("update_clip needs a patch object or the clip's fields")
                 _merge_patch(clips[idx], patch)
@@ -1484,9 +1346,8 @@ def apply_operations(comp: dict, operations: list[dict]) -> tuple[dict, list[str
 
             else:
                 raise CompositionError(
-                    f"unknown operation '{kind}' — valid: set_project, add_track, "
-                    "remove_track, add_clip, update_clip, remove_clip, move_clip, "
-                    "set_transition, set_captions, set_audio_master")
+                    f"unknown operation '{kind}' — valid: "
+                    + ", ".join([*OPERATIONS, *edit.OPS]))
         except CompositionError as exc:
             results.append(f"error: {kind or '(missing type)'}: {exc}")
         except Exception as exc:  # never let one op kill the batch

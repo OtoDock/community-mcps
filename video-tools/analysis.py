@@ -22,9 +22,11 @@ import color as color_mod
 from fftools import audio_stream, colr_box, media_duration, probe, run_ffmpeg, stream_color, stream_fps, stream_rotation, timecode, video_stream
 import shared
 from shared import (
+    Stop,
     _notify_file_written,
     _resolve_path,
     _to_agents_relative,
+    in_thread_until_cancelled,
     open_capture,
     opened_name,
     safe_kind,
@@ -181,11 +183,28 @@ def _colr_line(path: str, format_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _detect_shots(path: str, threshold: float) -> list[tuple[float, float]]:
-    from scenedetect import ContentDetector, detect
+def _detect_shots(path: str, threshold: float, stop: Stop | None = None) -> list[tuple[float, float]]:
+    """The shots of a file (scenedetect's content detector). ``stop`` ends
+    the detection: the library's own stop, and the video's frames, which end
+    once it is set. The library clears its stop as detection starts, so a
+    stop set before then is held by the frames alone."""
+    from scenedetect import ContentDetector, SceneManager, open_video
 
     with opened_name(path) as name:
-        scenes = detect(name, ContentDetector(threshold=threshold))
+        manager = SceneManager()
+        manager.add_detector(ContentDetector(threshold=threshold))
+        video = open_video(name)
+        if stop is not None:
+            stop.on_set(manager.stop)
+            read = video.read
+
+            def read_until_stopped(*args, **kwargs):
+                return False if stop.is_set() else read(*args, **kwargs)
+            video.read = read_until_stopped
+        manager.detect_scenes(video)
+        if stop is not None:
+            stop.check()
+        scenes = manager.get_scene_list()
     return [(s.get_seconds(), e.get_seconds()) for s, e in scenes]
 
 
@@ -212,13 +231,17 @@ def _shot_thumbnails(path: str, midpoints: list[float]) -> list:
 async def handle_analyze_video(args: dict):
     path = await _resolve_path(args["path"])
     threshold = float(args.get("threshold", 27.0))
+    try:
+        saved = await shared.picture_output(args["output_path"]) if args.get("output_path") else None
+    except ValueError as exc:
+        return f"Error: {exc}"
     info = await probe(path)
     vs = video_stream(info)
     if vs is None:
         return f"Error: '{args['path']}' has no video stream"
     duration = media_duration(info)
 
-    shots = await asyncio.to_thread(_detect_shots, path, threshold)
+    shots = await in_thread_until_cancelled(_detect_shots, path, threshold)
     if not shots:
         shots = [(0.0, duration)]
 
@@ -244,19 +267,22 @@ async def handle_analyze_video(args: dict):
     if sidecar is not None:
         await _notify_file_written(str(sidecar))
 
-    result = [TextContent(type="text", text=_format_video_report(path, payload, len(listed),
-                                                                 kept=sidecar is not None))]
+    sheet_path = None
     if cells:
         sheet = _grid(cells, columns=int(args.get("columns", 4)))
-        sheet_path = await shared._write_beside(str(_sidecar_path(path, ".shots.png")))
+        sheet_path = saved or await shared._write_beside(str(_sidecar_path(path, ".shots.png")))
         if sheet_path is not None:
-            await asyncio.to_thread(safe_write_bytes, sheet_path, sheet)
+            await asyncio.to_thread(shared.write_picture, sheet_path, sheet)
             await _notify_file_written(sheet_path)
+    result = [TextContent(type="text", text=_format_video_report(
+        path, payload, len(listed), kept=sidecar is not None, sheet=sheet_path))]
+    if cells:
         result.insert(0, _png_content(sheet))
     return result
 
 
-def _format_video_report(path: str, payload: dict, listed: int, kept: bool = True) -> str:
+def _format_video_report(path: str, payload: dict, listed: int, kept: bool = True,
+                         sheet: str | None = None) -> str:
     shots = payload["shots"]
     lines = [
         f"# Shot analysis — {_to_agents_relative(path)}",
@@ -269,10 +295,14 @@ def _format_video_report(path: str, payload: dict, listed: int, kept: bool = Tru
                      f"  ({s['duration']:.2f}s)")
     if len(shots) > listed:
         lines.append(f"  … {len(shots) - listed} more shots — full list in the sidecar")
+    places = []
     if kept:
-        lines.append(f"sidecar: {_to_agents_relative(str(_sidecar_path(path, '.analysis.json')))} · "
-                     f"contact sheet: {_to_agents_relative(str(_sidecar_path(path, '.shots.png')))}")
-    else:
+        places.append(f"sidecar: {_to_agents_relative(str(_sidecar_path(path, '.analysis.json')))}")
+    if sheet:
+        places.append(f"contact sheet: {_to_agents_relative(sheet)}")
+    if places:
+        lines.append(" · ".join(places))
+    if not kept:
         lines.append("not kept beside the file: this session may not write there")
     return "\n".join(lines)
 
@@ -649,6 +679,10 @@ async def handle_sample_frames(args: dict):
         return "Error: pass timestamps=[…] (seconds) to sample"
     if len(timestamps) > 24:
         return "Error: at most 24 timestamps per call"
+    try:
+        saved = await shared.picture_output(args["output_path"]) if args.get("output_path") else None
+    except ValueError as exc:
+        return f"Error: {exc}"
     info = await probe(path)
     if video_stream(info) is None:
         return f"Error: '{args['path']}' has no video stream"
@@ -665,9 +699,12 @@ async def handle_sample_frames(args: dict):
                 timeout=300, heavy=False)
             cells.append((f"t={t:.2f}s", Image.open(out).convert("RGB")))
         png = _grid(cells, columns=int(args.get("columns", 4)))
-    return [_png_content(png),
-            TextContent(type="text",
-                        text=f"{len(cells)} frame(s) from {_to_agents_relative(path)}")]
+    note = f"{len(cells)} frame(s) from {_to_agents_relative(path)}"
+    if saved:
+        await asyncio.to_thread(shared.write_picture, saved, png)
+        await _notify_file_written(saved)
+        note += f"\nsaved: {_to_agents_relative(saved)}"
+    return [_png_content(png), TextContent(type="text", text=note)]
 
 
 # ---------------------------------------------------------------------------
@@ -738,6 +775,11 @@ async def handle_render_filmstrip(args: dict):
     await run_ffmpeg(inputs + ["-filter_complex", graph, "-map", "[strip]", "-frames:v", "1",
                                "-q:v", "4", out], timeout=120, heavy=True)
     await _notify_file_written(out)
-    frame_w = int(round(int(vs.get("width") or 16) * height / max(int(vs.get("height") or 9), 1) / 2) * 2)
+    # ffmpeg turns a frame by its rotation tag as it decodes: a quarter turn
+    # shows the stored frame on its side.
+    w, h = int(vs.get("width") or 16), int(vs.get("height") or 9)
+    if round(stream_rotation(vs)) % 180:
+        w, h = h, w
+    frame_w = int(round(w * height / max(h, 1) / 2) * 2)
     return json.dumps({"output": _to_agents_relative(out), "count": count, "height": height,
                        "frame_width": frame_w, "start": start, "end": end, "times": times})

@@ -325,10 +325,12 @@ def test_a_source_tagged_with_any_name_ffprobe_prints_keeps_its_tags(tmp_path):
     from fftools import FFMPEG, probe
 
     clip = tmp_path / "smpte240m.mp4"
+    # The bitstream filter writes the tags: from ffmpeg 7.1 libx264 writes
+    # the matrix alone from the encoder's options.
     subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
                     "-i", "testsrc2=s=64x64:d=1:r=5", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                    "-colorspace", "smpte240m", "-color_primaries", "smpte240m",
-                    "-color_trc", "smpte240m", str(clip)], check=True)
+                    "-bsf:v", "h264_metadata=colour_primaries=7:transfer_characteristics=7"
+                    ":matrix_coefficients=7", str(clip)], check=True)
     stream = asyncio.run(probe(str(clip)))["streams"][0]
     assert stream["color_space"] == "smpte240m"
     for height in (64, 1080):

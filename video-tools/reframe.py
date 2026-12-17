@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 
 from fftools import _f
-from shared import open_capture, own_folder
+from shared import Stop, open_capture, own_folder
 
 _YUNET = "face_detection_yunet_2023mar.onnx"
 
@@ -73,7 +73,8 @@ def detect_face_boxes_bgr(frame, detector=None) -> list[tuple[float, float, floa
 
 
 def plan_segments(path: str, shots: list[tuple[float, float]],
-                  crop_w: int, crop_h: int, src_w: int, src_h: int) -> list[dict]:
+                  crop_w: int, crop_h: int, src_w: int, src_h: int,
+                  stop: Stop | None = None) -> list[dict]:
     """Per-shot crop plan → [{"start", "end", "x", "y", "faces"}].
 
     x/y are the crop window's top-left, clamped in bounds; the weighted mean
@@ -96,6 +97,8 @@ def plan_segments(path: str, shots: list[tuple[float, float]],
             sum_w = sum_x = sum_y = 0.0
             hits = 0
             for t in times:
+                if stop is not None:
+                    stop.check()
                 cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
                 ok, frame = cap.read()
                 if not ok:

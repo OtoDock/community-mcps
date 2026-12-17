@@ -10,12 +10,12 @@ overrides exist for local test runs.
 import asyncio
 import collections
 import contextlib
+import contextvars
 import json
 import os
 import re
 import shutil
 import signal
-import subprocess
 from pathlib import Path
 
 import safe_fs
@@ -40,7 +40,16 @@ FFPROBE = os.environ.get("FFPROBE_PATH", "") or shutil.which("ffprobe") or "ffpr
 MAX_RENDERS = max(1, int(os.environ.get("VIDEO_TOOLS_MAX_RENDERS", "2")))
 
 OUT_OF_MEMORY = ("This step ran out of memory and was stopped. Work on a shorter part, "
-                 "or ask an admin to give Video Tools more memory.")
+                 "or ask an admin to give Video Tools more memory: from OtoDock 2.1 its "
+                 "Memory limit in Admin, on the tool's card; before 2.1, "
+                 "OTODOCK_VIDEOTOOLS_MEM_LIMIT in the tool's .env, which an update of the "
+                 "tool rewrites.")
+
+# Where the container's memory and its children's peaks are read: the tests
+# point them at files of their own.
+CGROUP_DIR = Path("/sys/fs/cgroup")
+PROC_DIR = Path("/proc")
+_MB = 1 << 20
 
 
 def _cgroup_memory_limit_bytes() -> float | None:
@@ -49,11 +58,11 @@ def _cgroup_memory_limit_bytes() -> float | None:
     mem_limit'ed container, so the budget must honor the cgroup cap or
     windowed planning sizes windows the container cannot hold."""
     for path, unlimited in (
-        ("/sys/fs/cgroup/memory.max", "max"),
-        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", None),
+        (CGROUP_DIR / "memory.max", "max"),
+        (CGROUP_DIR / "memory" / "memory.limit_in_bytes", None),
     ):
         try:
-            raw = Path(path).read_text().strip()
+            raw = path.read_text().strip()
         except OSError:
             continue
         if raw == unlimited:
@@ -89,6 +98,72 @@ def cpu_count() -> int:
 _MAX_AUTO_THREADS = 16
 
 
+def out_of_memory(peak: "Peak | None") -> str:
+    """The sentence of a step the memory limit ended, with the numbers."""
+    limit = memory_now()["limit_mb"]
+    if limit is None:
+        return OUT_OF_MEMORY
+    seen = f", and this render reached about {peak.mb:,} MB" if peak and peak.bytes else ""
+    return f"{OUT_OF_MEMORY} Video Tools may use {limit:,} MB{seen}."
+
+
+def _cgroup_memory_used_bytes() -> float | None:
+    """What the container holds now (cgroup v2, then v1), or None."""
+    for path in (CGROUP_DIR / "memory.current", CGROUP_DIR / "memory" / "memory.usage_in_bytes"):
+        try:
+            return float(int(path.read_text().strip()))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def memory_now() -> dict:
+    """The container's memory as an answer shows it, in MB: its limit and
+    what it holds now (None where the cgroup does not say)."""
+    limit, used = _cgroup_memory_limit_bytes(), _cgroup_memory_used_bytes()
+    return {"limit_mb": round(limit / _MB) if limit else None,
+            "used_mb": round(used / _MB) if used is not None else None}
+
+
+class Peak:
+    """The highest memory one ffmpeg child of a call reached: each child's
+    own high-water mark (``VmHWM``), sampled while it runs. A child's last
+    quarter second can pass unseen."""
+
+    def __init__(self) -> None:
+        self.bytes = 0
+
+    def sample(self, pid: int) -> None:
+        try:
+            text = (PROC_DIR / str(pid) / "status").read_text()
+        except OSError:
+            return
+        for line in text.splitlines():
+            if line.startswith("VmHWM:"):
+                self.bytes = max(self.bytes, int(line.split()[1]) * 1024)
+                return
+
+    @property
+    def mb(self) -> int:
+        return round(self.bytes / _MB)
+
+
+_peak: contextvars.ContextVar[Peak | None] = contextvars.ContextVar("video_tools_peak", default=None)
+
+
+@contextlib.contextmanager
+def tracking(peak: Peak):
+    """Every ffmpeg child this context starts adds to ``peak``."""
+    token = _peak.set(peak)
+    try:
+        yield peak
+    finally:
+        _peak.reset(token)
+
+
+PEAK_SAMPLE_S = 0.25
+
+
 def render_threads() -> int:
     """The threads each decoder and the x264 encoder of a render run with:
     the container's cores and one, as libavcodec picks by itself, at most
@@ -97,14 +172,20 @@ def render_threads() -> int:
     return min(cpu_count() + 1, _MAX_AUTO_THREADS)
 
 
+# What the tool's memory holds besides its ffmpeg runs: the server itself
+# (about 60 MB measured), and one browser capture beside a render (a 1080p
+# motion clip's Chromium, about 540 MB measured).
+SERVER_BYTES = 256e6
+CAPTURE_BYTES = 640e6
+MIN_BUDGET_BYTES = 512e6
+
+
 def render_budget_bytes() -> float:
-    """The decoded-frame memory the heavy runs share: a render alone plans its
-    windows against all of it, and ``heavy_run`` keeps the claims of the runs
-    that go at once within it. Override with VIDEO_TOOLS_RENDER_BUDGET_MB;
-    default 40% of physical RAM, bounded by the container's cgroup limit when
-    one is set — the filtergraph pile is only part of the process (decoders,
-    x264 and the canvas-side chains ride on top), and other services share
-    the host."""
+    """The memory the heavy runs share: a render alone plans its windows
+    against all of it, and ``heavy_run`` keeps the claims of the runs that go
+    at once within it. In a container, its limit less the server and one
+    browser capture; without a limit, 40% of physical RAM (other services
+    share the host). Override with VIDEO_TOOLS_RENDER_BUDGET_MB."""
     env = os.environ.get("VIDEO_TOOLS_RENDER_BUDGET_MB")
     if env:
         try:
@@ -112,13 +193,13 @@ def render_budget_bytes() -> float:
         except ValueError:
             logger.warning(
                 "ignoring non-integer VIDEO_TOOLS_RENDER_BUDGET_MB=%r", env)
+    limit = _cgroup_memory_limit_bytes()
+    if limit is not None:
+        return max(MIN_BUDGET_BYTES, limit - SERVER_BYTES - CAPTURE_BYTES)
     try:
         total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     except (AttributeError, ValueError, OSError):
         return 4e9
-    limit = _cgroup_memory_limit_bytes()
-    if limit is not None:
-        total = min(total, limit)
     return max(min(1.5e9, total * 0.6), total * 0.4)
 
 
@@ -401,6 +482,20 @@ async def run_ffmpeg(
             stderr=asyncio.subprocess.PIPE,
             pass_fds=fds,
         )
+        peak = _peak.get()
+
+        async def _sample() -> None:
+            while proc.returncode is None:
+                peak.sample(proc.pid)
+                await asyncio.sleep(PEAK_SAMPLE_S)
+        sampler = asyncio.get_running_loop().create_task(_sample()) if peak else None
+        try:
+            return await _wait(proc)
+        finally:
+            if sampler is not None:
+                sampler.cancel()
+
+    async def _wait(proc) -> tuple[bytes, str]:
         try:
             if progress is not None and not capture_stdout:
                 async def _both():
@@ -421,7 +516,7 @@ async def run_ffmpeg(
         if proc.returncode == -signal.SIGKILL:
             # Neither the timeout nor a cancel gets here: the kernel ended it,
             # which in the tool's container is its memory limit.
-            raise FFmpegError(OUT_OF_MEMORY, _stderr_tail(stderr))
+            raise FFmpegError(out_of_memory(_peak.get()), _stderr_tail(stderr))
         if proc.returncode != 0:
             tail = _stderr_tail(stderr)
             raise FFmpegError(
@@ -503,13 +598,6 @@ async def probe(path: str) -> dict:
     if LIST_FORMATS.intersection(names):
         raise FFmpegError(f"{path}: {LIST_REFUSED}")
     return info
-
-
-def run_sync(argv: list[str], *, last_is_input: bool = False, **kwargs) -> subprocess.CompletedProcess:
-    """``subprocess.run`` of a child through the door (``bound_files``), for
-    code that already runs in a thread."""
-    with bound_files(argv, last_is_input=last_is_input) as (bound, fds):
-        return subprocess.run(bound, pass_fds=fds, **kwargs)
 
 
 def video_stream(info: dict) -> dict | None:

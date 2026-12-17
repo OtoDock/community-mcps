@@ -22,6 +22,9 @@ services:
       # source. Inside the container the mount is hardcoded at /agents
       # (see shared.py).
       - ${HOST_AGENTS_DIR:-../../../agents}:/agents:rw
+      # The tool's own records (shared.STATE_DIR): a volume of its own, so they
+      # survive a sleep, a restart and an update.
+      - video-tools-state:/state
     env_file: .env
     # MCP_PORT is delivered via .env (auto-generated from the manifest by the
     # platform's docker manager).
@@ -33,3 +36,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+volumes:
+  video-tools-state: {}
