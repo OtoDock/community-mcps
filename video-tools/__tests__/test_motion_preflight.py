@@ -1,8 +1,8 @@
 """render_motion_clip / render_still file:// preflight — pure logic, no
 Chromium needed. The tool runs platform-side: file:// refs must be judged
 through _resolve_path (and point at the page's origin, whose route serves
-them), and unresolvable ones must fail LOUDLY before capture (the
-historical behavior was a silent broken frame)."""
+them), and unresolvable ones must fail LOUDLY before capture, never as a
+silent broken frame."""
 
 import asyncio
 import contextlib

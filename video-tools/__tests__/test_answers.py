@@ -1,5 +1,5 @@
-"""The DMC reel's small bugs (items 9 to 14 of its findings), one test each.
-Item 8, the dissolve, is in test_transitions.py."""
+"""What the answers and the tools' descriptions say: a filmstrip's frame
+width, a camera's 59.94 fps, where an output may go and the size cap."""
 
 import asyncio
 import json

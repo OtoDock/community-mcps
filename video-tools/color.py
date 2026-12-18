@@ -13,11 +13,27 @@ A grade spec is a dict:
    "lut": "teal-orange" | "looks/x.cube" | ["tech.cube", {"lut": "filmic",
           "strength": 0.6}],                      # chain, per-entry strength
    "strength": 0.7,                               # mix of the creative grade
-   "clarity": 0.4, "sharpness": 0.3}              # cas / unsharp, after the LUTs
+   "clarity": 0.4, "sharpness": 0.3,              # cas / unsharp, after the LUTs
+   "correct": true}                               # the clip's own correction
 
-Order in the chain (the compiler enforces it): input tag → convert → match →
-hand grade → LUT chain → [strength mix] → clarity → sharpness. `input`,
-`convert` and `match` are technical transforms and never take part in the mix.
+Order in the chain (the compiler enforces it): input tag → convert →
+correction → match → hand grade → LUT chain → [strength mix] → clarity →
+sharpness. `input`, `convert`, the correction and `match` are technical
+transforms and never take part in the mix.
+
+`correct` (true, false or an amount 0–1) turns on a video clip's own
+correction (colormatch.correction_recipe), measured on its frames. On
+``project.color`` it is the default of every footage clip on the base track;
+an overlay clip is corrected only when its own grade asks. Absent
+everywhere, nothing is corrected.
+
+The project's grade (``project.color``: its correction default, hand grade,
+looks, clarity and sharpness) reaches FOOTAGE only, never the graphics on
+top: a colourist grades the picture, not a label, a logo or an end card. A
+video clip is footage unless the tool made it (``render_motion_clip``,
+``render_scene``: their files carry ``MADE_COMMENT``) or it is a GIF. A
+still is footage when it is a photo: no alpha, not an SVG. A fill never is.
+A clip's own ``footage`` (true or false) overrides all of that.
 
 The look library is OURS: every .cube is generated from the numeric recipes
 below — nothing third-party is redistributed (most "free LUT" packs are
@@ -80,7 +96,81 @@ _UNIT_KEYS = ("strength", "clarity", "sharpness")
 # "match" (shot color-matching) is validated in composition.py and compiled
 # from the renderer-generated LUT — to_filters ignores it by design.
 _SPEC_KEYS = (set(_SPEC_BOUNDS) | set(_UNIT_KEYS)
-              | {"curves", "lut", "match", "input", "convert"})
+              | {"curves", "lut", "match", "input", "convert", "correct", "footage"})
+
+# The comment the tool writes into every clip it makes (motion graphics, 3D):
+# such a clip is a graphic, and the project's grade passes it by.
+MADE_COMMENT = "made by OtoDock video-tools"
+# The grade keys that are no grade of the project's own.
+_NOT_A_GRADE = ("correct", "footage")
+
+
+def made_by_tool(tags) -> bool:
+    """Whether a file's container tags (ffprobe's ``format.tags``) say the
+    tool made it."""
+    return any(str(k).lower() == "comment" and str(v) == MADE_COMMENT
+               for k, v in (tags or {}).items())
+
+
+# Pixel formats with an alpha plane (a palette may carry one too): a still
+# in one is a graphic, a logo or a cut-out, never a photo.
+_ALPHA_PREFIXES = ("rgba", "bgra", "argb", "abgr", "ya8", "ya16", "yuva", "gbrap", "pal8")
+
+
+def is_footage(clip: dict, media_info: dict) -> bool:
+    """Whether the project's grade reaches a clip: its own ``footage`` key;
+    else a video clip the tool did not make, or a still that is a photo."""
+    spec = clip.get("color") if isinstance(clip.get("color"), dict) else {}
+    if isinstance(spec.get("footage"), bool):
+        return spec["footage"]
+    path = clip.get("src") or clip.get("image")
+    if not path:
+        return False
+    entry = media_info.get(path) or {}
+    if entry.get("made"):
+        return False
+    if clip.get("src"):
+        return True
+    pix = str(entry.get("pix_fmt") or "")
+    return entry.get("codec") != "svg" and not pix.startswith(_ALPHA_PREFIXES)
+
+
+def project_grade(spec) -> dict | None:
+    """The project's own grade, for each footage clip: its spec without the
+    keys that are no grade (None when nothing in it changes a picture)."""
+    if not isinstance(spec, dict):
+        return None
+    grade = {k: v for k, v in spec.items() if k not in _NOT_A_GRADE}
+    if not to_filters(grade) and not lut_entries(grade) and not sharpen_filters(grade):
+        return None
+    return grade
+
+
+def correct_amount(value) -> float:
+    """``correct``'s value → the correction's amount 0–1 (true is 1, false
+    and absent 0). Raises ValueError on anything else."""
+    if value is None or value is False:
+        return 0.0
+    if value is True:
+        return 1.0
+    if isinstance(value, (int, float)) and 0.0 <= float(value) <= 1.0:
+        return float(value)
+    raise ValueError("color.correct must be true, false or an amount 0–1")
+
+
+def clip_correction(clip: dict, project: dict, track_kind: str, footage: bool = True) -> float:
+    """How much of its own correction a clip gets: its grade's ``correct``,
+    else (on the base track, footage only) the project's. Video clips and
+    stills (a photo is corrected once, as a still); never a fill."""
+    if not isinstance(clip, dict) or not (clip.get("src") or clip.get("image")):
+        return 0.0
+    spec = clip.get("color") if isinstance(clip.get("color"), dict) else {}
+    if "correct" in spec:
+        return correct_amount(spec["correct"])
+    proj = (project or {}).get("color")
+    if track_kind == "video" and footage and isinstance(proj, dict):
+        return correct_amount(proj.get("correct"))
+    return 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +183,7 @@ _SPEC_KEYS = (set(_SPEC_BOUNDS) | set(_UNIT_KEYS)
 # transitions — decodes with the right matrix; the canvas-fit scale converts
 # matrix/range into 709/limited for real; and each chain ends pinned as 709 so
 # folds see uniform properties and the encoder writes a truthful VUI + colr.
-# Measured 2026-09: an untagged HD source is otherwise decoded with the 601
+# Measured: an untagged HD source is otherwise decoded with the 601
 # matrix, and a setparams pin after the conversion point only relabels.
 
 INPUT_KEYS = ("matrix", "primaries", "transfer", "range")
@@ -317,13 +407,13 @@ def grade_strength(spec) -> float:
 # edit_video: the one-shot ops' colour contract
 # ---------------------------------------------------------------------------
 #
-# A one-shot op has no `color` field, so the source alone decides (measured
-# 2026-09, DESIGN.md 0.4.1): an SDR source joins the Rec.709/limited space
-# exactly like a composition clip — head tag, a real matrix/range
-# conversion where needed, `format=yuv420p`, the 709 pin — while an HDR
-# (HLG/PQ) or BT.2020 source keeps its colorimetry and bit depth untouched.
-# edit_video never tone-maps; a mislabelled 709 file would be worse than
-# the tagged 10-bit file the ops have always produced for such sources.
+# A one-shot op has no `color` field, so the source alone decides: an SDR
+# source joins the Rec.709/limited space exactly like a composition clip —
+# head tag, a real matrix/range conversion where needed, `format=yuv420p`,
+# the 709 pin — while an HDR (HLG/PQ) or BT.2020 source keeps its
+# colorimetry and bit depth untouched. edit_video never tone-maps; a
+# mislabelled 709 file would be worse than the tagged 10-bit file an op
+# writes for such a source.
 
 # ffprobe matrix names → the scale filter's option names.
 _SCALE_MATRIX = {"bt709": "bt709", "bt470bg": "bt601", "smpte170m": "smpte170m",
@@ -356,7 +446,7 @@ class EditContract:
     scale_opts: str    # options for the op's OWN scale ('' in pass-through)
     convert: str       # no-size-change conversion for ops without a scale ('')
     pin: str           # the setparams tail
-    cv2_return: tuple  # cv2-decoded RGB → the source's YUV, relabelled
+    cv2_return: tuple  # cv2-decoded SDR RGB → the source's YUV, relabelled (cut_out's alpha file)
 
     def tail(self, has_scale: bool = False) -> list[str]:
         """Atoms that end a re-encoding mp4 chain: the conversion when the
@@ -371,16 +461,6 @@ class EditContract:
     def scale(self, expr: str) -> str:
         """`scale=<expr>` carrying the conversion options."""
         return f"scale={expr}:{self.scale_opts}" if self.scale_opts else f"scale={expr}"
-
-    def blur_chain(self) -> list[str]:
-        """Encode side of the cv2 → rawvideo → x264 pipeline: back to the
-        source's YUV through the matrix cv2 decoded with, relabelled, then
-        the normal tail — always 8-bit (the frames are)."""
-        out = list(self.cv2_return)
-        if self.convert:
-            out.append(self.convert)
-        out += ["format=yuv420p", self.pin]
-        return out
 
 
 def edit_contract(probe_color, height) -> EditContract:
@@ -407,6 +487,63 @@ def edit_contract(probe_color, height) -> EditContract:
         cv2_return=(f"scale=out_color_matrix={cv2_matrix}:out_range={cv2_range}",
                     tag_filter(source)),
     )
+
+
+# ---------------------------------------------------------------------------
+# HDR for a pass that only looks, and for x264
+# ---------------------------------------------------------------------------
+
+
+def light_table(transfer: str | None):
+    """The 256 levels an HDR picture's brightness is seen at by a search
+    made for SDR pictures (faces, a tracked box): HDR's reference white
+    lands at SDR's, as ``CONVERT_PRESETS`` puts it. None for an SDR one.
+    Measured on faces: without it YuNet's score in PQ falls from 0.83 to
+    0.77, with it to 0.81."""
+    import numpy as np
+
+    code = np.arange(256) / 255.0
+    if transfer == "smpte2084":
+        root = code ** (1 / 78.84375)
+        nits = 10000 * (np.maximum(root - 0.8359375, 0) / (18.8515625 - 18.6875 * root)) ** (1 / 0.1593017578125)
+    elif transfer == "arib-std-b67":
+        scene = np.where(code <= 0.5, code ** 2 / 3, (np.exp((code - 0.55991073) / 0.17883277) + 0.28466892) / 12)
+        nits = 1000 * scene ** 1.2
+    else:
+        return None
+    white = nits / 203
+    white = np.where(white <= 0.5, white, 1 - 0.5 * np.exp(1 - white / 0.5))
+    return np.rint(255 * white ** (1 / 2.2)).astype(np.uint8)
+
+
+_CHROMA_PLACES = {"left": 0, "center": 1, "topleft": 2, "top": 3, "bottomleft": 4, "bottom": 5}
+
+
+def x264_hdr(vs: dict, frame: dict) -> list[str]:
+    """x264's options for what an HDR source says beside its tags: where its
+    colour samples sit (``vs``, its stream) and its brightness
+    (``frame``, its first picture, ``fftools.first_frame``)."""
+    from fractions import Fraction
+
+    def in_steps(value, step: int) -> int:
+        return round(Fraction(str(value)) * step)
+
+    words = []
+    place = _CHROMA_PLACES.get(vs.get("chroma_location"))
+    if place:
+        words.append(f"chromaloc={place}")
+    for data in frame.get("side_data_list") or []:
+        try:
+            if data.get("side_data_type") == "Mastering display metadata":
+                points = "".join(f"{name}({in_steps(data[key + '_x'], 50000)},{in_steps(data[key + '_y'], 50000)})"
+                                 for name, key in (("G", "green"), ("B", "blue"), ("R", "red"), ("WP", "white_point")))
+                light = f"L({in_steps(data['max_luminance'], 10000)},{in_steps(data['min_luminance'], 10000)})"
+                words.append(f"mastering-display={points}{light}")
+            elif data.get("side_data_type") == "Content light level metadata":
+                words.append(f"cll={int(data['max_content'])},{int(data['max_average'])}")
+        except (KeyError, ValueError, ZeroDivisionError):
+            continue
+    return ["-x264-params", ":".join(words)] if words else []
 
 
 # ---------------------------------------------------------------------------
@@ -451,7 +588,7 @@ def lut_entries(spec) -> list[tuple[str, float]]:
 
 def lut_key(ref: str, strength: float = 1.0) -> str:
     """Key of a staged LUT in the compiler's `luts` map. A full-strength
-    entry keys by its ref alone (unchanged contract for existing callers)."""
+    entry keys by its ref alone."""
     s = min(1.0, max(0.0, float(strength)))
     return ref if s >= 1.0 else f"{ref}#{s:g}"
 
@@ -561,68 +698,118 @@ def blend_cube(src_path: str, dst_path: str, strength: float) -> None:
 # Built-in look recipes
 # ---------------------------------------------------------------------------
 #
-# Recipe fields (applied in this order, all in normalized [0,1] float):
-#   gains    (r, g, b) channel multipliers — white balance / tint
-#   lift     raised black point (0.0–0.1 — the "matte/faded" look)
-#   contrast factor around a 0.5 pivot
-#   saturation factor (Rec.709 luma-preserving)
-#   curves   per-channel control points [(x, y), ...] — spline via interp
+# A recipe is baked into a .cube by ``bake_cube``; its fields run in this
+# order, each one optional (an empty recipe is the identity):
+#   gains (r, g, b)   white balance, multiplied in linear light (a correction),
+#                     fading out at the very top, so a blown light stays white
+#   tint (r, g, b)    a look's tint, the same but fading out near white, so
+#                     clean whites stay white
+#   exposure          stops, in linear light
+#   mono (r, g, b)    black and white from these weights of linear light
+#   tone [[x, y]...]  a monotone curve on lightness (Oklab L): the toe, the
+#                     middle's contrast and the highlight shoulder
+#   saturation        the chroma factor in the mids; ``shadow_sat`` and
+#                     ``highlight_sat`` are its factors in deep shadows and
+#                     bright highlights, so colour falls off at both ends
+#   vibrance          lifts weak colours more than strong ones
+#   hues [{hue, width, shift, sat}]   one band of hues turned and saturated
+#   split {"shadows": (hue, amount), "highlights": (hue, amount)}   colour
+#                     by brightness, an Oklab hue in degrees
+#   skin 0-1          how much skin keeps its hue and its saturation (within
+#                     ``SKIN_CHROMA``) through every step above
+#   blue 0-1          the same for a clear blue (``BLUE_HUE_MAX`` degrees,
+#                     ``BLUE_CHROMA``): a sky stays blue, a blue product too
+#   levels {"black", "white", "knee"}   display values mapped to 0 and 1, the
+#                     overshoot rolled off softly (a clip's correction)
+# Lightness, chroma and hue are Oklab's, from linear light decoded with
+# BT.1886's 2.4 gamma: a hue keeps its name as it gets lighter or darker,
+# which per-channel curves do not do. Skin sits at Oklab hue 42 to 63
+# degrees at chroma 0.04 to 0.11 (light to very dark skin, measured);
+# orange products reach 0.2 and are not taken for skin.
+#
+# A saved composition holds a look by its name, so a name keeps its meaning.
+# Each look is made to be right at strength 1.0 and still good at 0.5.
 
 BUILTIN_LOOKS: dict[str, dict] = {
-    "teal-orange": {
-        "description": "The modern blockbuster grade: teal shadows, warm highlights.",
-        "gains": (1.0, 1.0, 1.0),
-        "contrast": 1.05,
-        "saturation": 1.06,
-        "curves": {
-            "r": [(0.0, 0.0), (0.25, 0.22), (0.5, 0.50), (0.75, 0.79), (1.0, 1.0)],
-            "b": [(0.0, 0.07), (0.25, 0.29), (0.5, 0.50), (0.75, 0.71), (1.0, 0.93)],
-        },
-    },
     "filmic": {
-        "description": "Soft S-curve, gently lifted blacks, restrained saturation.",
-        "lift": 0.03,
-        "contrast": 1.04,
-        "saturation": 0.95,
-        "curves": {
-            "all": [(0.0, 0.0), (0.25, 0.22), (0.5, 0.5), (0.75, 0.78), (1.0, 1.0)],
-        },
+        "description": "Cinematic film: soft toe, rolled highlights, restrained colour, "
+                       "cool shadows and warm highlights, greens toward olive.",
+        "tone": [(0.0, 0.03), (0.12, 0.085), (0.32, 0.26), (0.5, 0.48), (0.72, 0.74),
+                 (0.9, 0.895), (1.0, 0.95)],
+        "saturation": 0.88, "shadow_sat": 0.6, "highlight_sat": 0.7,
+        "hues": [{"hue": 140, "width": 28, "shift": -16, "sat": 0.72}],
+        "split": {"shadows": (225, 0.036), "highlights": (70, 0.024)},
+        "skin": 1.0, "blue": 1.0,
     },
-    "clean-punch": {
-        "description": "Neutral with a little extra contrast and color — safe default.",
-        "contrast": 1.08,
-        "saturation": 1.08,
-    },
-    "bw-classic": {
-        "description": "Black & white with strong midtone contrast.",
-        "saturation": 0.0,
-        "contrast": 1.12,
-        "lift": 0.02,
+    "teal-orange": {
+        "description": "Blockbuster: teal shadows and backgrounds, warm highlights, skin kept natural.",
+        "tone": [(0.0, 0.015), (0.12, 0.075), (0.5, 0.49), (0.85, 0.875), (1.0, 0.97)],
+        "saturation": 1.05, "shadow_sat": 0.85, "highlight_sat": 0.8,
+        "hues": [{"hue": 145, "width": 30, "shift": 38, "sat": 0.85},
+                 {"hue": 255, "width": 26, "shift": -14, "sat": 0.92},
+                 {"hue": 100, "width": 20, "shift": -22, "sat": 1.0},
+                 {"hue": 60, "width": 22, "shift": 0, "sat": 1.15}],
+        "split": {"shadows": (220, 0.068), "highlights": (62, 0.044)},
+        "skin": 1.0, "blue": 1.0,
     },
     "warm-golden": {
-        "description": "Golden-hour warmth for people and interiors.",
-        "gains": (1.06, 1.0, 0.92),
-        "saturation": 1.04,
-        "lift": 0.01,
+        "description": "Golden hour: warm glowing highlights and soft contrast for people, "
+                       "travel and lifestyle.",
+        "tint": (1.03, 1.0, 0.94),
+        "tone": [(0.0, 0.02), (0.2, 0.19), (0.5, 0.52), (0.88, 0.89), (1.0, 0.965)],
+        "saturation": 1.06, "vibrance": 0.18, "shadow_sat": 0.8, "highlight_sat": 0.85,
+        "split": {"shadows": (235, 0.014), "highlights": (78, 0.055)},
+        "skin": 1.0, "blue": 1.0,
     },
     "cool-matte": {
-        "description": "Cool, low-contrast matte — tech/product mood.",
-        "gains": (0.95, 1.0, 1.07),
-        "lift": 0.05,
-        "contrast": 0.94,
-        "saturation": 0.92,
+        "description": "Cool and airy: lifted matte blacks, a cool tint and quiet colour for "
+                       "tech, product and winter.",
+        "tint": (0.96, 1.0, 1.07),
+        "tone": [(0.0, 0.075), (0.2, 0.225), (0.5, 0.5), (0.85, 0.85), (1.0, 0.945)],
+        "saturation": 0.82, "shadow_sat": 0.75,
+        "split": {"shadows": (235, 0.045), "highlights": (215, 0.018)},
+        "skin": 1.0, "blue": 1.0,
     },
     "vivid": {
-        "description": "Saturated and contrasty — thumbnails, motion graphics.",
-        "saturation": 1.18,
-        "contrast": 1.10,
+        "description": "Punchy and saturated for reels, events, concerts and sports; lights "
+                       "and skin kept.",
+        "tone": [(0.0, 0.0), (0.12, 0.075), (0.5, 0.5), (0.86, 0.9), (1.0, 0.99)],
+        "saturation": 1.28, "vibrance": 0.5, "shadow_sat": 0.85, "highlight_sat": 0.72,
+        "skin": 1.0, "blue": 1.0,
     },
     "faded-retro": {
-        "description": "Lifted blacks, muted color, slightly warm — nostalgic.",
-        "lift": 0.07,
-        "contrast": 0.88,
-        "saturation": 0.85,
-        "gains": (1.03, 1.0, 0.95),
+        "description": "Faded film: milky blacks, warm-yellow highlights and muted greens for "
+                       "nostalgia and travel diaries.",
+        "tone": [(0.0, 0.1), (0.15, 0.185), (0.5, 0.5), (0.85, 0.815), (1.0, 0.91)],
+        "saturation": 0.8,
+        "hues": [{"hue": 140, "width": 30, "shift": -24, "sat": 0.68},
+                 {"hue": 250, "width": 30, "shift": -10, "sat": 0.78}],
+        "split": {"shadows": (175, 0.026), "highlights": (85, 0.042)},
+        "skin": 1.0, "blue": 1.0,
+    },
+    "clean-punch": {
+        "description": "Clean commercial: crisp contrast, clean whites, natural skin and a "
+                       "little more colour for products, ads and corporate work.",
+        "tone": [(0.0, 0.0), (0.1, 0.07), (0.5, 0.5), (0.9, 0.93), (1.0, 0.995)],
+        "saturation": 1.1, "vibrance": 0.3, "highlight_sat": 0.9,
+        "skin": 1.0, "blue": 1.0,
+    },
+    "bw-classic": {
+        "description": "Rich black and white: deep blacks, bright clean whites, skin a little "
+                       "light as under an orange filter.",
+        "mono": (0.34, 0.54, 0.12),
+        "tone": [(0.0, 0.0), (0.1, 0.06), (0.5, 0.5), (0.88, 0.91), (1.0, 0.98)],
+        "split": {"highlights": (75, 0.005)},
+    },
+    "moody": {
+        "description": "Moody and dark: deep soft shadows, quiet colour and teal shadows for "
+                       "drama, night and storytelling.",
+        "exposure": -0.25,
+        "tone": [(0.0, 0.02), (0.2, 0.145), (0.5, 0.45), (0.8, 0.77), (1.0, 0.92)],
+        "saturation": 0.8, "shadow_sat": 0.55, "highlight_sat": 0.8,
+        "hues": [{"hue": 30, "width": 18, "shift": 0, "sat": 0.85}],
+        "split": {"shadows": (205, 0.036), "highlights": (70, 0.012)},
+        "skin": 1.0, "blue": 1.0,
     },
 }
 
@@ -689,6 +876,13 @@ def validate_color_spec(spec: dict) -> list[str]:
                     problems.append(f"curves.{ch} points must be within 0–1")
                 elif xs != sorted(xs):
                     problems.append(f"curves.{ch} x values must be increasing")
+    if "correct" in spec:
+        try:
+            correct_amount(spec["correct"])
+        except ValueError as exc:
+            problems.append(str(exc))
+    if "footage" in spec and not isinstance(spec["footage"], bool):
+        problems.append("color.footage must be true or false")
     if spec.get("lut") is not None:
         try:
             lut_entries(spec)
@@ -758,46 +952,303 @@ def to_filters(spec: dict) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _apply_recipe(rgb, recipe: dict):
-    """Apply a recipe to an (N, 3) float array in [0, 1]."""
+# Oklab (Ottosson 2020) from linear Rec.709 light, and back.
+_LMS = ((0.4122214708, 0.5363325363, 0.0514459929),
+        (0.2119034982, 0.6806995451, 0.1073969566),
+        (0.0883024619, 0.2817188376, 0.6299787005))
+_LAB = ((0.2104542553, 0.7936177850, -0.0040720468),
+        (1.9779984951, -2.4285922050, 0.4505937099),
+        (0.0259040371, 0.7827717662, -0.8086757660))
+_LAB_INV = ((1.0, 0.3963377774, 0.2158037573),
+            (1.0, -0.1055613458, -0.0638541728),
+            (1.0, -0.0894841775, -1.2914855480))
+_LMS_INV = ((4.0767416621, -3.3077115913, 0.2309699292),
+            (-1.2684380046, 2.6097574011, -0.3413193965),
+            (-0.0041960863, -0.7034186147, 1.7076147010))
+DISPLAY_GAMMA = 2.4
+# Skin through a look: its Oklab hue held, its chroma kept within these
+# factors of what came in.
+SKIN_HUE, SKIN_HUE_SIGMA = 52.0, 15.0
+SKIN_CHROMA = (0.85, 1.15)
+# Blue (a sky, a blue product) through a look: its hue moves at most
+# BLUE_HUE_MAX degrees, its chroma stays within these factors, so a sky
+# stays blue instead of going cyan, cream or grey.
+BLUE_HUE, BLUE_HUE_SIGMA, BLUE_HUE_MAX = 258.0, 16.0, 4.0
+BLUE_CHROMA = (0.9, 1.15)
+
+
+def to_oklab(lin):
+    """(N, 3) linear light → (N, 3) Oklab L, a, b."""
     import numpy as np
 
-    out = rgb.astype(np.float64).copy()
+    lms = np.cbrt(lin @ np.asarray(_LMS).T)
+    return lms @ np.asarray(_LAB).T
 
+
+def from_oklab(lab):
+    import numpy as np
+
+    lms = (lab @ np.asarray(_LAB_INV).T) ** 3
+    return lms @ np.asarray(_LMS_INV).T
+
+
+def _smooth(e0: float, e1: float, x):
+    import numpy as np
+
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _monotone(points, x):
+    """A monotone C1 cubic through ``points`` (Fritsch and Carlson): a tone
+    curve that never bends back on itself and has no corner to band."""
+    import numpy as np
+
+    xs = np.array([p[0] for p in points], dtype=np.float64)
+    ys = np.array([p[1] for p in points], dtype=np.float64)
+    h = np.diff(xs)
+    d = np.diff(ys) / h
+    m = np.empty_like(xs)
+    m[0], m[-1] = d[0], d[-1]
+    m[1:-1] = np.where(d[:-1] * d[1:] > 0, (d[:-1] + d[1:]) / 2.0, 0.0)
+    for k in range(len(d)):
+        if d[k] == 0:
+            m[k] = m[k + 1] = 0.0
+            continue
+        a, b = m[k] / d[k], m[k + 1] / d[k]
+        r = a * a + b * b
+        if r > 9.0:
+            t = 3.0 / np.sqrt(r)
+            m[k], m[k + 1] = t * a * d[k], t * b * d[k]
+    xc = np.clip(x, xs[0], xs[-1])
+    k = np.clip(np.searchsorted(xs, xc, side="right") - 1, 0, len(h) - 1)
+    t = (xc - xs[k]) / h[k]
+    t2, t3 = t * t, t * t * t
+    return ((2 * t3 - 3 * t2 + 1) * ys[k] + (t3 - 2 * t2 + t) * h[k] * m[k]
+            + (-2 * t3 + 3 * t2) * ys[k + 1] + (t3 - t2) * h[k] * m[k + 1])
+
+
+def _roll(span: float) -> float:
+    """The rate ``a`` of a roll-off ``(1 - e^-at) / (1 - e^-aT)`` that leaves
+    its knee at slope 1 and lands exactly on its end, for a span ``T`` > 1
+    (the overshoot over the room left above the knee)."""
+    import math
+
+    lo, hi = 1e-9, 60.0
+    for _ in range(80):
+        a = (lo + hi) / 2.0
+        if a - 1.0 + math.exp(-a * span) > 0:
+            hi = a
+        else:
+            lo = a
+    return (lo + hi) / 2.0
+
+
+def _soft_levels(x, black: float, white: float, top: float, knee: float = 0.85,
+                 toe: float = 0.05):
+    """Display values mapped so ``black`` lands on 0 and ``white`` on 1,
+    identity in between, the overshoot rolled into the ends with no corner:
+    ``top`` is the largest value that can come in, so a white past 1 and a
+    black under 0 both still show detail, and nothing clips flat."""
+    import numpy as np
+
+    y = (x - black) / (white - black)
+    ymax = (top - black) / (white - black)
+    if ymax > 1.0:
+        span = (ymax - knee) / (1.0 - knee)
+        a = _roll(span)
+        t = (y - knee) / (1.0 - knee)
+        rolled = knee + (1.0 - knee) * (1.0 - np.exp(-a * t)) / (1.0 - np.exp(-a * span))
+        y = np.where(y > knee, rolled, y)
+    ymin = -black / (white - black)
+    if ymin < 0.0:
+        span = (toe - ymin) / toe
+        a = _roll(span)
+        t = (toe - y) / toe
+        rolled = toe - toe * (1.0 - np.exp(-a * t)) / (1.0 - np.exp(-a * span))
+        y = np.where(y < toe, rolled, y)
+    return y
+
+
+def _on_screen(lab):
+    import numpy as np
+
+    rgb = from_oklab(lab)
+    return np.all((rgb >= -1e-7) & (rgb <= 1.0 + 1e-7), axis=1)
+
+
+def _into_gamut(lab, lab_in=None):
+    """Lab points outside the display's [0, 1] light brought back on the
+    screen with their hue. For a colour that came in strongly saturated
+    (``lab_in``, chroma 0.08 to 0.16 and up) the look's lightness move is
+    given back first, only as far as needed, so it keeps its strength, as
+    film keeps a neon light; then chroma goes, at the lightness left. A grey
+    or a soft colour keeps the look's lightness, so a tone never goes back.
+    Each step is a bisection over a segment the screen's colours cross
+    once."""
+    import numpy as np
+
+    lab = lab.copy()
+    lab[:, 0] = np.clip(lab[:, 0], 0.0, 1.0)
+    out = ~_on_screen(lab)
+    if not out.any():
+        return lab
+    sub = lab[out]
+    if lab_in is not None:
+        start = np.clip(lab_in[out, 0], 0.0, 1.0)
+
+        def at(t):
+            return np.column_stack([start + t * (sub[:, 0] - start), sub[:, 1], sub[:, 2]])
+        lo, hi = np.zeros(len(sub)), np.ones(len(sub))
+        for _ in range(24):
+            mid = (lo + hi) / 2.0
+            ok = _on_screen(at(mid))
+            lo = np.where(ok, mid, lo)
+            hi = np.where(ok, hi, mid)
+        back = np.where(_on_screen(at(np.zeros(len(sub)))), at(lo)[:, 0], start)
+        strong = _smooth(0.08, 0.16, np.hypot(lab_in[out, 1], lab_in[out, 2]))
+        sub[:, 0] = sub[:, 0] + (back - sub[:, 0]) * strong
+    lo, hi = np.zeros(len(sub)), np.ones(len(sub))
+    for _ in range(24):
+        mid = (lo + hi) / 2.0
+        ok = _on_screen(np.column_stack([sub[:, 0], sub[:, 1] * mid, sub[:, 2] * mid]))
+        lo = np.where(ok, mid, lo)
+        hi = np.where(ok, hi, mid)
+    fits = _on_screen(sub)
+    sub[:, 1] = np.where(fits, sub[:, 1], sub[:, 1] * lo)
+    sub[:, 2] = np.where(fits, sub[:, 2], sub[:, 2] * lo)
+    lab[out] = sub
+    return lab
+
+
+def skin_weight(lab):
+    """0 to 1: how much an Oklab colour is skin (hue, chroma and lightness
+    windows, all soft)."""
+    import numpy as np
+
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    hue = np.degrees(np.arctan2(lab[:, 2], lab[:, 1]))
+    dh = (hue - SKIN_HUE + 180.0) % 360.0 - 180.0
+    return (np.exp(-0.5 * (dh / SKIN_HUE_SIGMA) ** 2)
+            * _smooth(0.012, 0.03, chroma) * (1.0 - _smooth(0.12, 0.17, chroma))
+            * _smooth(0.12, 0.28, lab[:, 0]) * (1.0 - _smooth(0.93, 0.99, lab[:, 0])))
+
+
+def blue_weight(lab):
+    """0 to 1: how much an Oklab colour is a clear blue (a sky, a blue
+    product): hue, chroma and lightness windows, all soft."""
+    import numpy as np
+
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    hue = np.degrees(np.arctan2(lab[:, 2], lab[:, 1]))
+    dh = (hue - BLUE_HUE + 180.0) % 360.0 - 180.0
+    return (np.exp(-0.5 * (dh / BLUE_HUE_SIGMA) ** 2)
+            * _smooth(0.025, 0.055, chroma) * _smooth(0.1, 0.25, lab[:, 0]))
+
+
+def _hold(a, b, lab_in, w, hue_max: float, bounds: tuple[float, float]):
+    """Pull (a, b) back toward what came in, by weight ``w``: the hue to
+    within ``hue_max`` degrees of the input's, the chroma within
+    ``bounds`` times the input's."""
+    import numpy as np
+
+    c_in = np.hypot(lab_in[:, 1], lab_in[:, 2])
+    h_in = np.arctan2(lab_in[:, 2], lab_in[:, 1])
+    chroma, hue = np.hypot(a, b), np.arctan2(b, a)
+    dh = (hue - h_in + np.pi) % (2 * np.pi) - np.pi
+    limit = np.radians(hue_max)
+    hue = hue + (np.clip(dh, -limit, limit) - dh) * w
+    bounded = np.clip(chroma, c_in * bounds[0], c_in * bounds[1])
+    chroma = chroma + (bounded - chroma) * w
+    return chroma * np.cos(hue), chroma * np.sin(hue)
+
+
+def _look_lab(lab, lab_in, recipe: dict):
+    """The look's lightness and colour steps on Oklab points; ``lab_in``
+    is what came into the look, for skin and blue."""
+    import numpy as np
+
+    L, a, b = lab[:, 0], lab[:, 1], lab[:, 2]
+    tone = recipe.get("tone")
+    if tone:
+        L2 = _monotone(tone, L)
+        # Chroma follows a darkening (no coloured blacks) and half follows
+        # a lightening (colour keeps its weight in a lifted mid).
+        ratio = np.where(L > 1e-6, L2 / np.maximum(L, 1e-6), 1.0)
+        follow = np.where(ratio < 1.0, ratio, np.sqrt(ratio))
+        a, b, L = a * follow, b * follow, L2
+    chroma = np.hypot(a, b)
+    hue = np.arctan2(b, a)
+    factor = np.full_like(L, float(recipe.get("saturation", 1.0)))
+    if "shadow_sat" in recipe:
+        factor *= 1.0 + (float(recipe["shadow_sat"]) - 1.0) * (1.0 - _smooth(0.1, 0.38, L))
+    if "highlight_sat" in recipe:
+        factor *= 1.0 + (float(recipe["highlight_sat"]) - 1.0) * _smooth(0.72, 0.98, L)
+    if recipe.get("vibrance"):
+        factor *= 1.0 + float(recipe["vibrance"]) * (1.0 - _smooth(0.0, 0.16, chroma))
+    chroma = chroma * factor
+    for band in recipe.get("hues") or ():
+        dh = (np.degrees(hue) - float(band["hue"]) + 180.0) % 360.0 - 180.0
+        w = np.exp(-0.5 * (dh / float(band["width"])) ** 2) * _smooth(0.015, 0.05, chroma)
+        hue = hue + np.radians(float(band.get("shift", 0.0))) * w
+        chroma = chroma * (1.0 + (float(band.get("sat", 1.0)) - 1.0) * w)
+    a, b = chroma * np.cos(hue), chroma * np.sin(hue)
+    split = recipe.get("split") or {}
+    # The highlights' tint fades again where white came in, so clean whites
+    # and clouds stay near white whatever the tone curve made of them.
+    near_white = _smooth(0.8, 0.96, lab_in[:, 0])
+    for key, weight in (("shadows", (1.0 - _smooth(0.08, 0.55, L)) * _smooth(0.0, 0.07, L)),
+                        ("highlights", _smooth(0.42, 0.82, L) * (1.0 - 0.9 * near_white))):
+        if key in split:
+            h, amount = split[key]
+            a = a + float(amount) * np.cos(np.radians(float(h))) * weight
+            b = b + float(amount) * np.sin(np.radians(float(h))) * weight
+    # Full hold well inside each window, soft only at its edges.
+    if recipe.get("skin"):
+        w = float(recipe["skin"]) * np.minimum(1.0, 1.6 * skin_weight(lab_in))
+        a, b = _hold(a, b, lab_in, w, 0.0, SKIN_CHROMA)
+    if recipe.get("blue"):
+        w = float(recipe["blue"]) * np.minimum(1.0, 1.6 * blue_weight(lab_in))
+        a, b = _hold(a, b, lab_in, w, BLUE_HUE_MAX, BLUE_CHROMA)
+    return np.column_stack([L, a, b])
+
+
+_LAB_STEPS = ("tone", "saturation", "shadow_sat", "highlight_sat", "vibrance", "hues",
+              "split", "skin", "blue")
+
+
+def _apply_recipe(rgb, recipe: dict):
+    """Apply a recipe to an (N, 3) array of display values in [0, 1]."""
+    import numpy as np
+
+    out = rgb.astype(np.float64)
     gains = recipe.get("gains")
-    if gains:
-        out *= np.asarray(gains, dtype=np.float64)
-
-    lift = float(recipe.get("lift", 0.0))
-    if lift:
-        out = lift + out * (1.0 - lift)
-
-    contrast = float(recipe.get("contrast", 1.0))
-    if contrast != 1.0:
-        out = (out - 0.5) * contrast + 0.5
-
-    sat = recipe.get("saturation")
-    if sat is not None and float(sat) != 1.0:
-        luma = (out * np.array([0.2126, 0.7152, 0.0722])).sum(axis=-1, keepdims=True)
-        out = luma + (out - luma) * float(sat)
-
-    curves = recipe.get("curves")
-    if curves:
-        import numpy as np  # noqa: F811 — keep local for clarity
-
-        def _interp(vals, pts):
-            xs = np.array([p[0] for p in pts], dtype=np.float64)
-            ys = np.array([p[1] for p in pts], dtype=np.float64)
-            return np.interp(vals, xs, ys)
-
-        if "all" in curves:
-            for c in range(3):
-                out[:, c] = _interp(out[:, c].clip(0, 1), curves["all"])
-        for ch, c in (("r", 0), ("g", 1), ("b", 2)):
-            if ch in curves:
-                out[:, c] = _interp(out[:, c].clip(0, 1), curves[ch])
-
-    return out.clip(0.0, 1.0)
+    tint = recipe.get("tint")
+    exposure = float(recipe.get("exposure", 0.0))
+    mono = recipe.get("mono")
+    lab_steps = any(k in recipe for k in _LAB_STEPS)
+    if gains or tint or exposure or mono or lab_steps:
+        lin = np.clip(out, 0.0, None) ** DISPLAY_GAMMA
+        lab_in = to_oklab(lin) if (lab_steps or tint or gains) else None
+        lin = lin * 2.0 ** exposure
+        if gains:
+            fade = (1.0 - _smooth(0.9, 0.99, lab_in[:, 0]))[:, None]
+            lin = lin * (1.0 + (np.asarray(gains, dtype=np.float64) - 1.0) * fade)
+        if tint:
+            fade = (1.0 - _smooth(0.8, 0.96, lab_in[:, 0]))[:, None]
+            lin = lin * (1.0 + (np.asarray(tint, dtype=np.float64) - 1.0) * fade)
+        if mono:
+            lin = np.repeat((lin @ np.asarray(mono, dtype=np.float64))[:, None], 3, axis=1)
+        if lab_steps:
+            lab = _into_gamut(_look_lab(to_oklab(np.clip(lin, 0.0, None)), lab_in, recipe), lab_in)
+            lin = from_oklab(lab)
+        out = np.clip(lin, 0.0, None) ** (1.0 / DISPLAY_GAMMA)
+    levels = recipe.get("levels")
+    if levels:
+        top = float(np.max(out)) if len(out) else 1.0
+        out = _soft_levels(out, float(levels.get("black", 0.0)), float(levels.get("white", 1.0)),
+                           max(top, 1.0), knee=float(levels.get("knee", 0.85)))
+    return np.clip(out, 0.0, 1.0)
 
 
 def bake_cube(recipe: dict, size: int = 33) -> str:

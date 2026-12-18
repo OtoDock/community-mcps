@@ -1,7 +1,7 @@
 """Real slow motion: optical-flow / blend frame synthesis for speed < 1.
 
 Modes (clip field ``interpolate``, only meaningful when ``speed`` < 1):
-  duplicate — current behavior: the fps filter repeats frames (judder).
+  duplicate — the default: the fps filter repeats frames (judder).
   blend     — minterpolate mi_mode=blend inline in the graph (fast,
               motion-smear look).
   flow      — minterpolate mci (motion-compensated). Minutes-per-second
@@ -83,12 +83,12 @@ def _prune_cache() -> None:
     that an in-flight render already opened stays readable (POSIX unlink
     keeps open fds valid)."""
     try:
-        for temp in CACHE_DIR.glob(".mezz-*.mp4"):
+        for temp in CACHE_DIR.glob(".mezz-*"):
             with contextlib.suppress(OSError):
                 if temp.stat().st_mtime < PROCESS_START:
                     temp.unlink()
                     logger.info("mezzanine cache removed %s, a build that never ended", temp.name)
-        files = sorted(CACHE_DIR.glob("mezz-*.mp4"), key=lambda p: p.stat().st_mtime)
+        files = sorted(CACHE_DIR.glob("mezz-*"), key=lambda p: p.stat().st_mtime)
         total = sum(p.stat().st_size for p in files)
         # > 1: never evict the newest entry — it is the one just written.
         while len(files) > 1 and total > CACHE_MAX_BYTES:

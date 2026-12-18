@@ -14,7 +14,6 @@ and bit depth: a one-shot op never tone-maps. `-c:v copy` ops are untouched.
 """
 
 import asyncio
-import os
 import re
 import shutil
 import tempfile
@@ -23,6 +22,7 @@ from pathlib import Path
 import audiofx as audiofx_mod
 import captions as captions_mod
 import color as color_mod
+import fonts as fonts_mod
 import slowmo as slowmo_mod
 import stab as stab_mod
 from fftools import (
@@ -32,6 +32,7 @@ from fftools import (
     audio_stream,
     media_duration,
     probe,
+    refuse_interlaced,
     run_ffmpeg,
     stream_color,
     stream_fps,
@@ -49,9 +50,7 @@ from shared import (
     _to_agents_relative,
     in_thread_until_cancelled,
     landed_size_mb,
-    open_capture,
     place_file,
-    private_copy,
     safe_kind,
 )
 
@@ -96,6 +95,11 @@ def _hdr_note(c) -> str:
             "for an SDR deliverable build a composition with color.convert)")
 
 
+class Unsure(str):
+    """The note of an op that wrote its file and cannot vouch for all of it:
+    the answer says to check it, never that it is ok."""
+
+
 async def handle_edit_video(args: dict):
     src = await _resolve_path(args["path"])
     if await _missing(src):
@@ -108,7 +112,19 @@ async def handle_edit_video(args: dict):
         return ("Error: no operations given. Supported: "
                 + ", ".join(sorted(_OPS)))
 
+    if len(operations) > 1 and any(_op_type(op) == "cut_out" for op in operations):
+        return _fail([], "cut_out", _cut_out_alone())
+    # A subtitle font named by name that the tool lacks is fetched before the
+    # first op runs: a failed fetch stops nothing halfway.
+    for op in operations:
+        if _op_type(op) == "burn_subtitles" and not op.get("font_file"):
+            try:
+                await captions_mod.font_for(op.get("font"))
+            except fonts_mod.FontError as exc:
+                return _fail([], "burn_subtitles", str(exc))
+
     notes: list[str] = []
+    unsure = False
     tmp = Path(tempfile.mkdtemp(prefix="vt-edit-"))
     try:
         current = src
@@ -120,7 +136,11 @@ async def handle_edit_video(args: dict):
                              f"unknown operation — valid: {', '.join(sorted(_OPS))}")
             try:
                 current, note = await handler(current, tmp / f"step{i}", op)
-                notes.append(f"ok: {kind}: {note}")
+                if isinstance(note, Unsure):
+                    unsure = True
+                    notes.append(f"check this: {kind}: {note.rstrip('.')}. Look at it with sample_frames first.")
+                else:
+                    notes.append(f"ok: {kind}: {note}")
             except (FFmpegError, ValueError) as exc:
                 return _fail(notes, kind, str(exc))
 
@@ -149,7 +169,8 @@ async def handle_edit_video(args: dict):
         except FFmpegError:
             summary = "written"
         notes.append(f"saved: {_to_agents_relative(out)} ({summary})")
-        notes.append("Show it to the user with display_video when appropriate.")
+        if not unsure:
+            notes.append("Show it to the user with display_video when appropriate.")
         return "\n".join(notes)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -421,6 +442,7 @@ async def _op_smart_reframe(src: str, base, op: dict):
     h = min(H, int(W * ah / aw) // 2 * 2)
     if (w, h) == (W, H):
         raise ValueError(f"source is already {aspect} — nothing to reframe")
+    await refuse_interlaced(src, vs)
     c = await _contract(src, info)
 
     track_box = op.get("track_box")
@@ -432,12 +454,14 @@ async def _op_smart_reframe(src: str, base, op: dict):
         # controller keeps the window still near center, gliding after the
         # subject and hard-pulling if it nears the frame edge. Track
         # within one shot — a cut in the span loses the target.
+        import framepass
         import track as track_mod
         from edit.keyframes import piecewise
         smoothness = min(1.0, max(0.0, float(op.get("smoothness", 0.7))))
-        result = await in_thread_until_cancelled(
-            track_mod.track_span_full, src, track_box,
-            float(op.get("track_start", 0.0)), None)
+        result = await framepass.look(
+            vs, track_mod.track_span_full, src, track_box,
+            float(op.get("track_start", 0.0)), None,
+            transfer=stream_color(vs).get("color_transfer"))
         smoothed = track_mod.smooth_path(result["points"],
                                          0.35 + 0.5 * smoothness)
         xs, ys = track_mod.follow_crop_keypoints(smoothed, w, h, W, H,
@@ -494,98 +518,126 @@ def _op_box(op: dict, key: str = "box") -> list[float]:
     return [float(v) for v in box]
 
 
+def _blur_span(op: dict) -> tuple[float, float | None]:
+    start = float(op.get("start", 0.0))
+    end = float(op["end"]) if op.get("end") is not None else None
+    if end is not None and end <= start:
+        raise ValueError("end must be after start (seconds)")
+    return start, end
+
+
+def _unvouched(searched: int | None, passed) -> str:
+    """Why a blur cannot vouch for every frame it wrote, '' when it can:
+    the pass that drew it saw other frames than the search (``searched`` of
+    them), or its decoder met damage."""
+    why = ""
+    if searched is not None and (passed.more or passed.written != searched):
+        other = "more frames followed, which are left out" if passed.more else (
+            f"the second time it gave {passed.written}")
+        why = f"; the video was read twice and the first time gave {searched} frames, but {other}"
+    if passed.damaged:
+        why += "; parts of the video could not be read, and the blur may have lost its place there"
+    return why
+
+
 async def _op_blur_faces(src: str, base, op: dict):
     """YuNet per frame + ±3-frame union smoothing → gaussian/pixelate.
     Privacy op: single-frame detector dropouts stay covered."""
+    import contextlib
+
+    import framepass
     import reframe
     import track as track_mod
 
-    start = float(op.get("start", 0.0))
-    end = op.get("end")
-    end_f = float(end) if end is not None else None
+    start, end = _blur_span(op)
     info = await probe(src)
     vs = video_stream(info)
     if vs is None:
         raise ValueError("no video stream")
-    W, H = int(vs["width"]), int(vs["height"])
-    has_audio = audio_stream(info) is not None
 
     def detect_all(stop: Stop) -> list[list]:
-        import cv2
-
-        det = reframe._detector(W, H)
-        per_frame = []
-        cap = open_capture(src)
-        try:
-            while True:
-                stop.check()
-                t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                if t < start or (end_f is not None and t > end_f):
-                    per_frame.append([])
-                else:
-                    per_frame.append(reframe.detect_face_boxes_bgr(frame, det))
-        finally:
-            cap.release()
+        det = None
+        per_frame: list[list] = []
+        hidden = track_mod.still_hidden(end)
+        with contextlib.closing(framepass.pictures(
+                src, transfer=stream_color(vs).get("color_transfer"), stop=stop)) as pictures:
+            for _, t, picture in pictures:
+                if det is None:
+                    det = reframe._detector(picture.shape[1], picture.shape[0])
+                wanted = hidden(t) and t >= start - track_mod.MARGIN_S
+                per_frame.append(reframe.detect_face_boxes_bgr(picture, det) if wanted else [])
         return per_frame
 
-    per_frame = await in_thread_until_cancelled(detect_all)
+    per_frame = await framepass.look(vs, detect_all)
     hits = sum(1 for boxes in per_frame if boxes)
     if not hits:
         raise ValueError("no faces detected in the range — nothing to blur")
     smoothed = track_mod.union_window(per_frame, radius=3)
     c = await _contract(src, info)
     out = str(base) + ".mp4"
-    frames = await track_mod.render_blurred(
-        src, out, lambda n, t: smoothed[n] if n < len(smoothed) else [],
-        has_audio, bool(op.get("pixelate")),
-        vf=c.blur_chain() if c is not None else None)
-    return out, (f"faces blurred on {sum(1 for b in smoothed if b)}/{frames} "
-                 f"frames ({'pixelate' if op.get('pixelate') else 'gaussian'}, "
-                 "±3-frame smoothing)" + _hdr_note(c))
+    # No frame past the last one that was searched for faces.
+    passed = await track_mod.render_blurred(
+        src, out, lambda n, t: smoothed[n], info, bool(op.get("pixelate")), frames=len(smoothed))
+    unsure = _unvouched(len(smoothed), passed)
+    note = (f"faces blurred on {sum(1 for b in smoothed[:passed.written] if b)}/{passed.written} "
+            f"frames ({'pixelate' if op.get('pixelate') else 'gaussian'}, "
+            "±3-frame smoothing)" + _hdr_note(c) + unsure)
+    return out, Unsure(note) if unsure else note
 
 
 async def _op_blur_region(src: str, base, op: dict):
     """Tracked blur patch (plates/logos/bystanders): follow the given box
     and blur what it covers."""
-    import bisect
-
+    import framepass
     import track as track_mod
 
     box = _op_box(op)
-    start = float(op.get("start", 0.0))
-    end = op.get("end")
+    start, end = _blur_span(op)
     info = await probe(src)
-    has_audio = audio_stream(info) is not None
-    result = await in_thread_until_cancelled(
-        track_mod.track_span, src, box, start,
-        float(end) if end is not None else None)
-    smoothed = track_mod.smooth_path(result["points"], 0.3)
-    ts = [p["t"] for p in smoothed]
+    vs = video_stream(info)
+    if vs is None:
+        raise ValueError("no video stream")
+    most = track_mod.MAX_SPAN_S
+    too_long = (f"blur_region follows a box for {most:.0f} s at most, and this span is longer: what it hides "
+                f"would show after that. Hide it in steps of {most:.0f} s at most, each a blur_region with its "
+                "own start, end and a fresh box")
+    length = media_duration(info)
+    if min(end or length, length or float("inf")) - start > most:
+        raise ValueError(too_long)
+    result = await framepass.look(
+        vs, track_mod.track_span, src, box, start, end, numbered=True, margin=track_mod.MARGIN_S,
+        transfer=stream_color(vs).get("color_transfer"))
+    if result["capped"]:
+        raise ValueError(too_long)
+    lost = result["lost_at"]
+    points = result["points"]
+    first, last = points[0], points[-1]
+    smoothed = track_mod.smooth_path(points, 0.3)
+    hidden = track_mod.still_hidden(end)
 
     def boxes_at(n: int, t: float) -> list:
-        if not ts or t < ts[0] - 0.05 or t > ts[-1] + 0.05:
+        i = n - first["n"]
+        if n < result["lead"] or (i >= len(smoothed) and not hidden(t)):
             return []
-        i = min(len(ts) - 1, bisect.bisect_left(ts, t))
-        p = smoothed[i]
+        # The first box before the span, the last after it: a box that was
+        # lost stays where it was last seen.
+        p = smoothed[max(0, min(i, len(smoothed) - 1))]
         return [(p["cx"] - p["w"] / 2, p["cy"] - p["h"] / 2, p["w"], p["h"])]
 
     c = await _contract(src, info)
     out = str(base) + ".mp4"
-    await track_mod.render_blurred(src, out, boxes_at, has_audio,
-                                   bool(op.get("pixelate")),
-                                   vf=c.blur_chain() if c is not None else None)
-    note = (f"blur followed the region {ts[0]:.2f}-{ts[-1]:.2f}s "
-            f"({result['engine']} tracker)" + _hdr_note(c))
+    passed = await track_mod.render_blurred(src, out, boxes_at, info, bool(op.get("pixelate")),
+                                            frames=result["frames"])
+    unsure = _unvouched(result["frames"], passed)
     warn = track_mod.distinct_warning(result["distinctiveness"])
     if warn:
-        note += "; " + warn
-    if result["lost_at"] is not None:
-        note += (f"; target lost at {result['lost_at']:.2f}s — blur stops "
-                 "there (re-run with a fresh box to continue)")
-    return out, note
+        unsure += "; " + warn
+    if lost is not None:
+        unsure += (f"; target lost at {lost:.2f}s: the blur stays where it last saw it, and what moved away "
+                   "from there shows (re-run with a fresh box to continue)")
+    note = (f"blur followed the region {first['t']:.2f}-{last['t']:.2f}s "
+            f"({result['engine']} tracker)" + _hdr_note(c) + unsure)
+    return out, Unsure(note) if unsure else note
 
 
 async def _op_stabilize(src: str, base, op: dict):
@@ -689,8 +741,7 @@ async def _op_enhance_audio(src: str, base, op: dict):
     vcodec = ["-c:v", "copy"] if video_stream(info) is not None else []
     out = str(base) + ".mp4"
     # The chain is latency-neutral (audiofx) and pinned to 48 kHz, so the
-    # output lines up with the input sample-exact — the voice chain ran
-    # 15 ms late until 0.4.3.
+    # output lines up with the input sample-exact.
     await _step(["-i", src, *vcodec, "-af", ",".join(chain),
                  "-c:a", "aac", "-b:a", "192k", "-ar", str(audiofx_mod.CHAIN_RATE),
                  "-movflags", "+faststart", out])
@@ -712,7 +763,7 @@ async def _op_rotate(src: str, base, op: dict):
     source's rotation metadata is RESPECTED first (ffmpeg autorotates on
     decode, so `degrees` is relative to how players show the file) and the
     output carries none. HDR sources keep their tags and bit depth through
-    the contract — the field de-rotate pass had to re-tag by hand."""
+    the contract."""
     degrees = op.get("degrees", 0)
     flip = op.get("flip")
     try:
@@ -822,18 +873,17 @@ async def _op_burn_subtitles(src: str, base, op: dict):
     family = op.get("font")
     fonts_dir = None
     font_file = op.get("font_file")
+    fetched = None
     if font_file:
         font_src = await _resolve_path(font_file)
         if await _missing(font_src):
             raise ValueError(f"font file not found: {font_file}")
         fonts_dir = Path(str(base) + "-fonts")
-        fonts_dir.mkdir(exist_ok=True)
-        landed = Path(str(base) + "-font-in")
-        landed.mkdir(exist_ok=True)
-        staged = fonts_dir / ("caption" + Path(font_src).suffix.lower())
-        copy = await asyncio.to_thread(private_copy, font_src, str(landed), _FONT_MAX_BYTES)
-        os.replace(copy, staged)
-        family = captions_mod.font_file_family(str(staged))
+        family = await asyncio.to_thread(captions_mod.stage_fonts, [font_src], fonts_dir,
+                                         Path(str(base) + "-font-in"), _FONT_MAX_BYTES)
+    else:
+        # Found in the cache: the call fetched it before its first op.
+        fetched = await captions_mod.font_for(family)
     ass_text = await asyncio.to_thread(
         captions_mod.build_ass,
         sub, play_w=w, play_h=h,
@@ -855,8 +905,14 @@ async def _op_burn_subtitles(src: str, base, op: dict):
                  "-c:v", "libx264", "-preset", "medium", "-crf", "18",
                  "-c:a", "copy", "-movflags", "+faststart", out])
     font_note = f", font {family}" if family else ""
+    notes = [fetched.said()] if fetched else []
+    notes += [i["message"] for i in await asyncio.to_thread(captions_mod.greek_issues, {
+        "source": sub, "preset": op.get("preset", captions_mod.DEFAULT_PRESET), "font": op.get("font"),
+        **({"font_file": font_src} if font_file else {}),
+        **({"_font_files": [str(p) for p in fetched.paths], "_font_category": fetched.category}
+           if fetched else {})})]
     return out, (f"burned {Path(sub).name} ({op.get('preset', 'karaoke')}{font_note})"
-                 + _hdr_note(c))
+                 + _hdr_note(c) + "".join(f"; {note}" for note in notes))
 
 
 async def _op_to_gif(src: str, base, op: dict):
@@ -900,6 +956,18 @@ async def _op_to_webp(src: str, base, op: dict):
     return out, f"animated WebP {width}px @ {fps}fps q{quality}" + _hdr_note(c)
 
 
+def _cut_out_alone() -> str:
+    import cutout
+
+    return cutout.ALONE
+
+
+async def _op_cut_out(src: str, base, op: dict):
+    import cutout
+
+    return await cutout.op_cut_out(src, base, op)
+
+
 _OPS = {
     "trim": _op_trim,
     "remove": _op_remove,
@@ -925,4 +993,5 @@ _OPS = {
     "burn_subtitles": _op_burn_subtitles,
     "to_gif": _op_to_gif,
     "to_webp": _op_to_webp,
+    "cut_out": _op_cut_out,
 }

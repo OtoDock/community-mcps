@@ -3,8 +3,6 @@
   "groups": [
     {"name": "reader", "use": "reader", "release_floor": true, "files": ["README.md", "SECURITY.md", "*/README.md"]},
     {"name": "developer", "use": "developer", "files": [".github/PULL_REQUEST_TEMPLATE.md"]},
-    {"name": "design records", "use": "developer", "files": ["*/DESIGN.md"],
-     "skip": {"version": "a design record: it names the release each part of the MCP shipped in, and the tool versions it was measured on"}},
     {"name": "bundled models", "use": "developer", "files": ["*/models/README.md"],
      "skip": {"version": "it names the bundled models' and their libraries' own versions"}},
     {"name": "contributing", "use": "developer", "files": ["CONTRIBUTING.md"],

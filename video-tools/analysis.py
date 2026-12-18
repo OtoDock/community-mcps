@@ -12,6 +12,7 @@ import asyncio
 import base64
 import io
 import json
+import math
 import re
 import tempfile
 from pathlib import Path
@@ -19,7 +20,7 @@ from pathlib import Path
 from mcp.types import ImageContent, TextContent
 
 import color as color_mod
-from fftools import audio_stream, colr_box, media_duration, probe, run_ffmpeg, stream_color, stream_fps, stream_rotation, timecode, video_stream
+from fftools import audio_stream, colr_box, media_duration, probe, refuse_interlaced, run_ffmpeg, stream_color, stream_fps, stream_rotation, timecode, video_start, video_stream
 import shared
 from shared import (
     Stop,
@@ -122,6 +123,12 @@ async def handle_probe_media(args: dict):
                 f"@ {stream_fps(s):.3g} fps · pix_fmt {s.get('pix_fmt')}")
             if s.get("disposition", {}).get("attached_pic", 0) == 1:
                 continue
+            picture = video_start(info, s)
+            if picture:
+                lines.append(
+                    f"picture: starts {picture:.2f} s into the file, after its sound (a cut "
+                    f"copied without re-encoding): a clip of it starts at 'in' "
+                    f"{math.ceil(picture * 100) / 100:g} or later")
             rot = stream_rotation(s)
             if rot:
                 w, h = s.get("width"), s.get("height")
@@ -240,6 +247,10 @@ async def handle_analyze_video(args: dict):
     if vs is None:
         return f"Error: '{args['path']}' has no video stream"
     duration = media_duration(info)
+    try:
+        await refuse_interlaced(path, vs)
+    except ValueError as exc:
+        return f"Error: {exc}"
 
     shots = await in_thread_until_cancelled(_detect_shots, path, threshold)
     if not shots:
@@ -312,6 +323,19 @@ def _format_video_report(path: str, payload: dict, listed: int, kept: bool = Tru
 # ---------------------------------------------------------------------------
 
 
+BEATS_PER_BAR = 4
+
+
+def bars_of(beats: list[float], strengths: list[float], per_bar: int = BEATS_PER_BAR) -> list[float]:
+    """Every ``per_bar``-th beat from the downbeat: the phase whose beats
+    carry the strongest onsets on average (the bar's first beat lands
+    hardest in most music)."""
+    if len(beats) < per_bar:
+        return list(beats)
+    phase = max(range(per_bar), key=lambda p: sum(strengths[p::per_bar]) / len(strengths[p::per_bar]))
+    return list(beats[phase::per_bar])
+
+
 def _librosa_analysis(wav_path: str) -> dict:
     import librosa
     import numpy as np
@@ -320,6 +344,10 @@ def _librosa_analysis(wav_path: str) -> dict:
     duration = float(len(y) / sr)
     tempo, beats = librosa.beat.beat_track(y=y, sr=sr, units="time")
     tempo = float(np.atleast_1d(tempo)[0])
+    onset = librosa.onset.onset_strength(y=y, sr=sr)
+    frames = librosa.time_to_frames(beats, sr=sr)
+    strengths = [float(onset[min(int(f), len(onset) - 1)]) for f in frames] if len(onset) else []
+    beats_s = [round(float(b), 3) for b in beats]
     rms = librosa.feature.rms(y=y, hop_length=512)[0]
     times = librosa.frames_to_time(range(len(rms)), sr=sr, hop_length=512)
     peak = float(rms.max()) or 1.0
@@ -329,7 +357,9 @@ def _librosa_analysis(wav_path: str) -> dict:
     return {
         "duration": round(duration, 3),
         "tempo_bpm": round(tempo, 1),
-        "beats": [round(float(b), 3) for b in beats],
+        "beats": beats_s,
+        "bars": bars_of(beats_s, strengths) if strengths else beats_s[::BEATS_PER_BAR],
+        "beats_per_bar": BEATS_PER_BAR,
         "energy": energy,
         "samples": y[:: max(1, len(y) // 2400)].tolist(),  # waveform envelope
     }
@@ -425,7 +455,7 @@ async def handle_analyze_audio(args: dict):
     lines = [
         f"# Audio analysis — {_to_agents_relative(path)}",
         f"duration {payload['duration']:.2f}s · tempo {payload['tempo_bpm']} BPM · "
-        f"{len(beats)} beats",
+        f"{len(beats)} beats, {len(payload['bars'])} bars of {BEATS_PER_BAR}",
         f"beat grid starts: {beat_preview}{' …' if len(beats) > 24 else ''}",
     ]
     if loudness:
@@ -454,7 +484,7 @@ async def handle_analyze_audio(args: dict):
 # GCC-PHAT on the 8 kHz mono waveforms: the cross-power spectrum is
 # whitened (phase only), so a stationary ambience — wind, sea, room tone —
 # yields a sharp peak at the true lag just like a click does. An
-# onset-envelope correlation was tried first and failed exactly there
+# onset-envelope correlation fails exactly there
 # (drone ambience: −0.019 s at a flat 0.46 for a true +1.750 s), which PHAT
 # recovers at 85× its runner-up. 8 kHz gives 0.125 ms resolution — far
 # below a frame. Sign convention: target_time = ref_time + offset.
@@ -491,10 +521,10 @@ def _align_waveforms(wav_ref: str, wav_tgt: str, max_offset: float) -> dict:
     # length after the ref (+) and up to the ref's length before it (−).
     # Inside that range the zero-padded circular correlation is exact;
     # outside it aliases onto real lags of the opposite sign (a +54-frame
-    # peak read back as −1994 in the first test run). A symmetric clamp on
-    # the SHORTER file hid every offset past its length: a 13 s clip
-    # against a 50 s recorder file could never find +32.5 s and returned
-    # the best in-window lag (+2.7 s, peak 0.01) as if it were the answer.
+    # peak reads back as −1994). A symmetric clamp on the SHORTER file
+    # would hide every offset past its length: a 13 s clip against a 50 s
+    # recorder file could never find +32.5 s and would return the best
+    # in-window lag (+2.7 s, peak 0.01) as if it were the answer.
     cc = np.fft.irfft(cross, size)
     lim = int(round(max_offset * sr))
     neg = max(1, min(lim, len(yr) - 1))
@@ -721,6 +751,20 @@ def _millis(seconds: float) -> str:
     return f"{seconds:.3f}".rstrip("0").rstrip(".")
 
 
+async def filmstrip(path: str, times: list[float], height: int, out: str) -> None:
+    """The frames of ``path`` at ``times``, each ``height`` pixels tall, side
+    by side in the JPEG ``out``. One ffmpeg run under a claim at the gate,
+    with a fast seek per frame, so a long clip is never decoded whole."""
+    count = len(times)
+    inputs: list[str] = []
+    for t in times:
+        inputs += ["-threads", "1", "-ss", f"{t:.3f}", "-i", path]
+    chains = ";".join(f"[{i}:v:0]scale=-2:{height},setsar=1[f{i}]" for i in range(count))
+    graph = chains + ";" + "".join(f"[f{i}]" for i in range(count)) + f"hstack=inputs={count}[strip]"
+    await run_ffmpeg(inputs + ["-filter_complex", graph, "-map", "[strip]", "-frames:v", "1",
+                               "-q:v", "4", out], timeout=120, heavy=True)
+
+
 async def handle_render_filmstrip(args: dict):
     """``count`` frames spread over the clip, or over its ``start``..``end``
     span (a timeline clip's in and out), each ``height`` pixels tall, side by
@@ -767,13 +811,7 @@ async def handle_render_filmstrip(args: dict):
     if out is None:
         return "Error: this session may not write beside the file: pass an output_path it may write"
     times = [round(start + (end - start) * (i + 0.5) / count, 3) for i in range(count)]
-    inputs: list[str] = []
-    for t in times:
-        inputs += ["-threads", "1", "-ss", f"{t:.3f}", "-i", path]
-    chains = ";".join(f"[{i}:v:0]scale=-2:{height},setsar=1[f{i}]" for i in range(count))
-    graph = chains + ";" + "".join(f"[f{i}]" for i in range(count)) + f"hstack=inputs={count}[strip]"
-    await run_ffmpeg(inputs + ["-filter_complex", graph, "-map", "[strip]", "-frames:v", "1",
-                               "-q:v", "4", out], timeout=120, heavy=True)
+    await filmstrip(path, times, height, out)
     await _notify_file_written(out)
     # ffmpeg turns a frame by its rotation tag as it decodes: a quarter turn
     # shows the stored frame on its side.

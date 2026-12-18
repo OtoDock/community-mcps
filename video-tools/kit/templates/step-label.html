@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head>
+<meta charset="utf-8">
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}</style>
+<script src="/__kit__/vt-motion.js"></script>
+<script src="/__kit__/templates/step-label.js"></script>
+</head><body><script>
+// The step label, one label a cue: a single label is a track of one cue.
+const P = window.vtParams;
+const labels = P.cues.map((cue) => {
+  const position = cue.position || P.position;
+  return vtStepLabel.mount(document.body, {
+    title: cue.title, number: cue.number || '', subtitle: cue.subtitle || '',
+    start: cue.start, end: cue.end, align: P.align, exit: P.exit, look: P.look, size: P.size, style: P.style || {},
+    shade: P.shade || {},
+    anchor: vtStepLabel.anchorOf(position, P.align, P.anchor), pointer: P.pointer || null,
+  });
+});
+vt.ready(document.fonts.ready);
+window.vtRender = (t) => { for (const label of labels) label.draw(t); };
+</script></body></html>

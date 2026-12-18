@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#stage{position:absolute;inset:0}
+#chart{position:absolute;inset:0}
+#chart > *{position:absolute;left:0;top:0;box-sizing:border-box;margin:0;opacity:0}
+.ctitle{font-family:var(--vt-display);font-weight:740;letter-spacing:-0.018em;color:var(--vt-text);text-wrap:balance}
+.source{font-family:var(--vt-text-font);font-weight:400;color:var(--vt-muted)}
+.axis{background:color-mix(in srgb, var(--vt-text) 38%, transparent)}
+.bar{background:var(--vt-muted);overflow:hidden}
+.bar.solo{background:var(--vt-accent)}
+.fillin{position:absolute;left:0;right:0;bottom:0;background:var(--vt-accent)}
+.neg .fillin{bottom:auto;top:0}
+.label{font-family:var(--vt-text-font);font-weight:500;color:var(--vt-muted);line-height:1.15}
+.value{font-family:var(--vt-display);font-weight:700;color:var(--vt-text);white-space:nowrap;
+  font-variant-numeric:tabular-nums;line-height:1}
+</style>
+<script src="/__kit__/vt-motion.js"></script>
+<script src="/__kit__/templates/common.js"></script>
+</head><body><div id="stage"><div id="chart"></div></div><script>
+// The bar chart, in reading order: the title, the axis and the bars' names,
+// then the bars growing one after the other with their values counting up,
+// then the one annotation: the highlighted bar takes the accent colour while
+// the rest step back. The source line comes last. Bars stand or lie.
+(() => {
+  'use strict';
+  const P = window.vtParams;
+  const T = vtTemplate;
+  const { seg, ease, times, clamp, lerp } = vtMotion;
+  const f = T.frame(5);
+  const fill = T.backdrop(P.background !== false);
+  const lead = T.lead(fill, 0.5);
+  const chart = document.getElementById('chart');
+  const data = (P.data || []).map((d) => ({ label: String(d.label), value: Number(d.value) || 0 }));
+  const n = data.length;
+  const decimals = P.decimals || 0;
+  const unit = P.unit || '';
+  const horizontal = P.orientation === 'horizontal';
+  const show = (v) => `${T.number(v, decimals)}${unit}`;
+  let hi = -1;
+  if (P.highlight) {
+    hi = data.findIndex((d) => d.label === P.highlight);
+    if (hi < 0) hi = data.findIndex((d) => T.bare(d.label) === T.bare(P.highlight));
+  }
+
+  const title = P.title ? T.el('h1', 'ctitle', chart, P.title) : null;
+  const axis = T.el('div', 'axis', chart);
+  const bars = data.map((d, i) => {
+    const bar = T.el('div', `bar${hi < 0 ? ' solo' : ''}${d.value < 0 ? ' neg' : ''}`, chart);
+    const fillin = i === hi ? T.el('div', 'fillin', bar) : null;
+    const label = T.el('div', 'label', chart, d.label);
+    const num = T.el('div', 'value', chart, show(d.value));
+    return { ...d, bar, fillin, label, num };
+  });
+  const source = P.source ? T.el('p', 'source', chart, P.source) : null;
+  chart.setAttribute('role', 'img');
+  chart.setAttribute('aria-label', `${P.title ? `${P.title}. ` : ''}${data.map((d) => `${d.label}: ${show(d.value)}`).join(', ')}`);
+
+  let draw = () => {};
+  window.vtRender = (t) => draw(t);
+  vt.ready(document.fonts.ready);
+  vt.ready(async () => {
+    await T.fonts([P.title, P.source, ...data.map((d) => `${d.label} ${show(d.value)}`)].join(' '));
+    draw = build();
+  });
+
+  // One size for a set of texts: the largest at which every one fits.
+  function common(nodes, size, min, fits) {
+    let px = size;
+    for (const node of nodes) px = Math.min(px, T.fit(node, px, min, () => fits(node)));
+    for (const node of nodes) node.style.fontSize = `${px}px`;
+    return px;
+  }
+
+  function build() {
+    const s = f.short;
+    const safe = T.safe('title', 0.012 * f.short);
+    const W = safe.width;
+    // Standing bars take a slot each, at most a fifth of the width, and
+    // the title and the source line up with the first.
+    const slot = Math.min(W / n, 0.2 * W);
+    const group = slot * n;
+    const x0 = horizontal ? safe.left : safe.left + (W - group) / 2;
+    const textW = safe.left + W - x0;
+    let titleSize = 0;
+    let titleH = 0;
+    if (title) {
+      titleSize = T.fitTitle(title, {
+        size: clamp(Math.min(0.06 * f.h, 0.075 * f.w), 0.04 * f.h, 0.09 * f.h), width: textW,
+        lines: f.portrait ? 3 : 2, lineHeight: 1.08,
+      }, f);
+      titleH = title.offsetHeight;
+    }
+    let sourceH = 0;
+    if (source) {
+      T.fitText(source, { size: Math.max(11, 0.024 * s), min: Math.max(10, 0.018 * s), width: textW, lines: 2, lineHeight: 1.3 });
+      sourceH = source.offsetHeight;
+    }
+    const gapTop = title ? Math.max(titleSize * 0.7, 0.03 * f.h) : 0;
+    const gapBottom = source ? 0.035 * f.h : 0;
+    const available = safe.height - titleH - gapTop - sourceH - gapBottom;
+    const valueBase = clamp(0.036 * s, 12, 64);
+    const labelBase = clamp(0.03 * s, 11, 52);
+    const lo = Math.min(0, ...data.map((d) => d.value));
+    // All zero: the axis at the bottom, as for counts that have not begun.
+    const top = Math.max(0, ...data.map((d) => d.value)) || (lo < 0 ? 0 : 1);
+    const span = top - lo || 1;
+    const negatives = lo < 0;
+
+    let plotH;
+    let place;
+    if (!horizontal) {
+      // Standing bars: a slot each, the name under the axis, the value
+      // riding on the bar's end.
+      const barW = slot * 0.62;
+      const valueSize = common(bars.map((b) => b.num), valueBase, 9, (node) => node.offsetWidth <= slot * 0.96);
+      bars.forEach((b) => { b.label.style.width = `${slot * 0.96}px`; b.label.style.textAlign = 'center'; });
+      // Names break between words only, on two lines at most; one word too
+      // long for its slot even at the smallest size breaks where it must.
+      const labelSize = common(bars.map((b) => b.label), labelBase, Math.max(9, 0.017 * s),
+        (node) => node.scrollWidth <= slot * 0.96 + 0.5 && T.lineCount(node, parseFloat(node.style.fontSize), 1.15) <= 2);
+      bars.forEach((b) => { if (b.label.scrollWidth > slot * 0.96 + 0.5) b.label.style.overflowWrap = 'anywhere'; });
+      const labelsH = Math.max(...bars.map((b) => b.label.offsetHeight));
+      plotH = Math.min(available, f.portrait ? group * 1.1 : available);
+      const roomTop = valueSize * 1.6;
+      const roomBottom = labelsH + labelSize * 0.7 + (negatives ? valueSize * 1.6 : 0);
+      const inner = Math.max(10, plotH - roomTop - roomBottom);
+      place = (y0) => {
+        const zero = y0 + roomTop + (top / span) * inner;
+        const radius = Math.min(barW * 0.16, 0.012 * s);
+        Object.assign(axis.style, { left: `${x0}px`, top: `${zero - 1}px`, width: `${group}px`, height: `${Math.max(1, s * 0.0022)}px`, transformOrigin: '0 50%' });
+        bars.forEach((b, i) => {
+          const cx = x0 + slot * (i + 0.5);
+          b.cx = cx;
+          b.full = (Math.abs(b.value) / span) * inner;
+          b.zero = zero;
+          b.bar.style.left = `${cx - barW / 2}px`;
+          b.bar.style.width = `${barW}px`;
+          b.bar.style.borderRadius = b.value < 0 ? `0 0 ${radius}px ${radius}px` : `${radius}px ${radius}px 0 0`;
+          b.label.style.left = `${cx - slot * 0.48}px`;
+          b.label.style.top = `${y0 + plotH - labelsH}px`;
+          b.valueGap = valueSize * 0.35;
+        });
+      };
+    } else {
+      // Lying bars: a row each, the name in a column on the left, the value
+      // just past the bar's end.
+      bars.forEach((b) => { b.label.style.fontSize = `${labelBase}px`; b.label.style.textAlign = 'right'; });
+      const labelCol = Math.min(0.3 * W, Math.max(...bars.map((b) => b.label.offsetWidth)) + 2);
+      const labelSize = common(bars.map((b) => b.label), labelBase, Math.max(9, 0.017 * s), (node) => {
+        node.style.width = 'max-content';
+        const ok = node.offsetWidth <= labelCol + 0.5;
+        node.style.width = '';
+        return ok;
+      });
+      bars.forEach((b) => {
+        b.label.style.width = `${labelCol}px`;
+        b.label.style.maxHeight = `${labelSize * 1.15 * 2}px`;
+        b.label.style.overflow = 'hidden';
+      });
+      const valueSize = common(bars.map((b) => b.num), valueBase, 9, (node) => node.offsetWidth <= 0.24 * W);
+      const valueW = Math.max(...bars.map((b) => b.num.offsetWidth));
+      const gap = labelSize * 0.7;
+      const rowH = Math.min(available / n, Math.max(labelSize, valueSize) * 3.1);
+      plotH = rowH * n;
+      const barH = rowH * 0.6;
+      const xa = safe.left + labelCol + gap + (negatives ? valueW + gap : 0);
+      const inner = Math.max(10, safe.left + W - valueW - gap - xa);
+      const zeroX = xa + (-lo / span) * inner;
+      place = (y0) => {
+        const radius = Math.min(barH * 0.18, 0.012 * s);
+        Object.assign(axis.style, { left: `${zeroX - 1}px`, top: `${y0}px`, width: `${Math.max(1, s * 0.0022)}px`, height: `${plotH}px`, transformOrigin: '50% 0' });
+        bars.forEach((b, i) => {
+          const cy = y0 + rowH * (i + 0.5);
+          b.cy = cy;
+          b.full = (Math.abs(b.value) / span) * inner;
+          b.zero = zeroX;
+          b.bar.style.top = `${cy - barH / 2}px`;
+          b.bar.style.height = `${barH}px`;
+          b.bar.style.borderRadius = b.value < 0 ? `${radius}px 0 0 ${radius}px` : `0 ${radius}px ${radius}px 0`;
+          b.label.style.left = `${safe.left}px`;
+          b.label.style.top = `${cy - b.label.offsetHeight / 2}px`;
+          b.valueGap = gap * 0.7;
+        });
+        if (hi >= 0) bars[hi].fillin.style.cssText = 'top:0;bottom:0;left:0;right:auto';
+      };
+    }
+
+    // The whole chart in the middle of the title-safe area.
+    const blockH = titleH + gapTop + plotH + gapBottom + sourceH;
+    const y = safe.top + Math.max(0, (safe.height - blockH) / 2);
+    if (title) Object.assign(title.style, { left: `${x0}px`, top: `${y}px` });
+    const plotTop = y + titleH + gapTop;
+    place(plotTop);
+    if (source) Object.assign(source.style, { left: `${x0}px`, top: `${plotTop + plotH + gapBottom}px` });
+
+    // The beats, in seconds of the build.
+    const barsAt = 0.5;
+    const step = 0.08;
+    const grow = 1.3;
+    // Bar and value grow together, settling like a spring with no bounce.
+    const settle = vtMotion.spring(1);
+    const markAt = barsAt + (n - 1) * step + 0.95;
+    const sourceAt = (hi >= 0 ? markAt + 0.3 : markAt);
+
+    return (t) => {
+      const b = t + lead;
+      if (title) {
+        const s1 = seg(b, 0, 0.5, ease.arrive);
+        T.pose(title, { y: (1 - s1) * 0.4 * titleSize, opacity: seg(b, 0, 0.3, ease.arrive) });
+      }
+      const drawn = seg(b, 0.05, 0.5, ease.move);
+      axis.style.opacity = drawn > 0 ? '1' : '0';
+      axis.style.transform = horizontal ? `scaleY(${drawn})` : `scaleX(${drawn})`;
+      const mark = hi >= 0 ? seg(b, markAt, 0.45, ease.move) : 0;
+      bars.forEach((bar, i) => {
+        const l = seg(b, 0.12 + i * 0.04, 0.4, ease.arrive);
+        T.pose(bar.label, horizontal ? { x: -(1 - l) * 12, opacity: l } : { y: (1 - l) * 10, opacity: l });
+        const at = barsAt + i * step;
+        const g = seg(b, at, grow, settle);
+        const len = Math.max(0, bar.full * g);
+        const dim = hi >= 0 && i !== hi ? 1 - 0.45 * mark : 1;
+        bar.bar.style.opacity = String(b >= at ? dim : 0);
+        bar.num.style.opacity = String(seg(b, at + 0.05, 0.25) * (hi >= 0 && i !== hi ? 1 - 0.3 * mark : 1));
+        bar.num.textContent = show(lerp(0, bar.value, g));
+        const vw = bar.num.offsetWidth;
+        const vh = bar.num.offsetHeight;
+        if (!horizontal) {
+          const from = bar.value < 0 ? bar.zero : bar.zero - len;
+          bar.bar.style.top = `${from}px`;
+          bar.bar.style.height = `${len}px`;
+          bar.num.style.left = `${bar.cx - vw / 2}px`;
+          bar.num.style.top = `${bar.value < 0 ? bar.zero + len + bar.valueGap : bar.zero - len - bar.valueGap - vh}px`;
+        } else {
+          const from = bar.value < 0 ? bar.zero - len : bar.zero;
+          bar.bar.style.left = `${from}px`;
+          bar.bar.style.width = `${len}px`;
+          bar.num.style.left = `${bar.value < 0 ? bar.zero - len - bar.valueGap - vw : bar.zero + len + bar.valueGap}px`;
+          bar.num.style.top = `${bar.cy - vh / 2}px`;
+        }
+        if (bar.fillin) {
+          if (horizontal) bar.fillin.style.width = `${mark * 100}%`;
+          else bar.fillin.style.height = `${mark * 100}%`;
+          bar.num.style.color = `color-mix(in srgb, var(--vt-accent) ${mark * 100}%, var(--vt-text))`;
+        }
+      });
+      if (source) {
+        const s2 = seg(b, sourceAt, 0.5, ease.arrive);
+        T.pose(source, { y: (1 - s2) * 8, opacity: s2 });
+      }
+      chart.style.transformOrigin = '50% 50%';
+      chart.style.transform = `scale(${T.drift(t, f, 0.015)})`;
+    };
+  }
+})();
+</script></body></html>

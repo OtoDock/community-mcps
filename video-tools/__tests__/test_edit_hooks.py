@@ -64,7 +64,8 @@ def test_the_transform_rules_reach_validate_through_the_keyframes_module():
     comp["tracks"][0]["clips"][0]["transform"] = {"rotate": 10}
     issues = comp_mod.validate(comp)
     assert {"level": "error", "where": "tracks[0].clips[0].transform",
-            "message": "rotate is supported on overlay clips only"} in issues
+            "message": "a static rotate is for overlay clips; a base clip turns with "
+                       "keyframes: [{t, rotate}, …]"} in issues
 
 
 def test_a_modules_op_runs_in_its_place_and_a_failing_one_does_not_stop_the_rest(monkeypatch):

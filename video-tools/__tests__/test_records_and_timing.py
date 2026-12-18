@@ -202,6 +202,37 @@ def test_a_final_writes_its_report_and_keeps_a_file_that_is_not_one(project_file
 
 
 @needs_ffmpeg
+def test_a_reports_expected_time_is_the_one_the_history_corrected(project_file, state, monkeypatch):
+    """With the last finals at four times their expected time the start says
+    four times as long, and so does the report, never the uncorrected time."""
+    root, path = project_file
+    monkeypatch.setattr(project, "_resolve_path", same_path)
+    jobs.remember_speed("final", 10.0, 40.0)
+    asyncio.run(project.handle_render_composition(
+        {"path": str(path), "mode": "final", "output_path": str(root / "slow.mp4")}))
+    report = json.loads((root / "slow.render.json").read_text())
+    own = sum(renderer.expected_steps(
+        comp_mod.load_composition(str(path)), {str(root / "src.mp4"): {"duration": 2.0, "fps": 30.0}},
+        mode="final", span=(0.0, 2.0), total=2.0, canvas=(320, 180), windows=1).values())
+    assert report["expected_s"] == pytest.approx(4.0 * own, abs=0.1)
+
+
+@needs_ffmpeg
+def test_a_render_that_slowed_a_window_to_fit_its_memory_teaches_the_history_nothing(project_file, state,
+                                                                                      monkeypatch):
+    """A window run on fewer threads by its own choice is slower than its
+    expected time: a range's window on one thread takes ten times it. Learned,
+    that would announce the next whole render at 877 s for 122."""
+    root, path = project_file
+    monkeypatch.setattr(project, "_resolve_path", same_path)
+    monkeypatch.setattr(renderer, "render_budget_bytes", lambda: 1.0)
+    asyncio.run(project.handle_render_composition(
+        {"path": str(path), "mode": "final", "output_path": str(root / "tight.mp4")}))
+    assert (root / "tight.mp4").exists() and not (state / "speed.json").exists()
+    assert jobs.speed_factor("final") == 1.0
+
+
+@needs_ffmpeg
 def test_a_failed_final_reports_its_error_and_status_reads_it(project_file, state, monkeypatch):
     root, path = project_file
     monkeypatch.setattr(project, "_resolve_path", same_path)
@@ -290,12 +321,14 @@ def test_a_background_job_writes_its_report_and_announces_it(state, place, tmp_p
     report = tmp_path / "o.render.json"
 
     async def main():
-        job = jobs.start(_plan(tmp_path, report=str(report)), lambda result: "Rendered")
+        job = jobs.start(_plan(tmp_path, report=str(report)), lambda result: "Rendered",
+                         expected_s=9.0)
         await job.task
     asyncio.run(main())
     data = json.loads(report.read_text())
     assert data["report"] == jobs.REPORT_MARK and data["state"] == "done"
     assert data["steps"] == {"video": 3.0} and data["memory"]["peak_mb"] == 700
+    assert data["expected_s"] == 2.0                # the render's own, past the start's
     assert announced == ["/agents/ag/workspace/o.mp4", str(report)]
 
 
@@ -322,11 +355,40 @@ def test_a_job_cancelled_before_it_runs_leaves_nothing_waiting(state, place, tmp
     assert job.state == "cancelled" and not jobs.busy() and not plan.tmp.exists()
 
 
+def test_the_servers_shutdown_ends_its_renders_with_their_records_and_reports(state, place, tmp_path,
+                                                                               monkeypatch):
+    """Under the entrypoint the server is not the container's first process,
+    and uvicorn passes the stop signal on after its shutdown, which ends the
+    process at once. So the shutdown ends every job first: otherwise, after a
+    docker stop, the record says running and the report beside the output is
+    an earlier render's."""
+    import server
+
+    async def slow_run(plan, *, progress=None, cancelled=None, landing=None, peak=None, factor=1.0):
+        await asyncio.sleep(30)
+    monkeypatch.setattr(renderer, "run_render", slow_run)
+    report = tmp_path / "o.render.json"
+    report.write_text(json.dumps({"report": jobs.REPORT_MARK, "state": "cancelled", "job_id": "before"}))
+    app = server.make_app()
+
+    async def main():
+        async with app.router.lifespan_context(app):
+            job = jobs.start(_plan(tmp_path, report=str(report)), str, expected_s=60.0)
+            await asyncio.sleep(0.05)
+        # Read as the shutdown ends: the loop's own end would cancel the job
+        # later, which the passed-on signal never lets happen.
+        record = json.loads((state / "renders" / f"{job.id}.json").read_text())
+        return job, record, json.loads(report.read_text())
+    job, record, data = asyncio.run(main())
+    assert job.state == record["state"] == data["state"] == "stopped" and data["job_id"] == job.id
+
+
 def test_a_render_the_tool_stopped_reads_stopped_not_cancelled(state, place, tmp_path,
                                                                monkeypatch):
     """A docker stop or an update cancels a running job with no
     cancel_render: its live answer, its record and its report say the tool
-    stopped and to render it again, with no time left."""
+    stopped and to render it again, with no time left. The report keeps the
+    time the start answered."""
     async def slow_run(plan, *, progress=None, cancelled=None, landing=None, peak=None, factor=1.0):
         progress(18.0, "video, window 1 of 6", 156.0)
         await asyncio.sleep(30)
@@ -334,7 +396,7 @@ def test_a_render_the_tool_stopped_reads_stopped_not_cancelled(state, place, tmp
     report = tmp_path / "o.render.json"
 
     async def main():
-        job = jobs.start(_plan(tmp_path, report=str(report)), str)
+        job = jobs.start(_plan(tmp_path, report=str(report)), str, expected_s=190.0)
         await asyncio.sleep(0.05)
         job.task.cancel()                          # the server's loop ends
         await asyncio.gather(job.task, return_exceptions=True)
@@ -349,6 +411,7 @@ def test_a_render_the_tool_stopped_reads_stopped_not_cancelled(state, place, tmp
     assert later["seconds_left"] == 0
     data = json.loads(report.read_text())
     assert data["state"] == "stopped" and data["error"] == jobs.RESTARTED
+    assert data["expected_s"] == 190.0 and data["steps"] is None
 
 
 def test_a_background_call_cancelled_while_it_plans_keeps_no_scratch(state, tmp_path,

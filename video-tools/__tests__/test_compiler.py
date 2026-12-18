@@ -87,11 +87,24 @@ def test_a_preview_has_a_keyframe_every_two_seconds_and_a_final_keeps_its_own():
         assert "-g" not in compile_render(comp, MEDIA, mode="final").encode_args
 
 
+def test_a_reel_of_cuts_puts_its_frames_on_the_grid_once_per_overlap_and_at_its_end():
+    """Forty cuts and two dissolves: the frames go back on the grid before
+    each dissolve and at the end, three times. An fps= after each cut holds
+    frames of its own: a window of a hundred cuts at 1080x1920 then takes
+    6.5 GB, not 3.4."""
+    clips = [{"src": "a.mp4", "in": 0, "out": 0.2} for _ in range(42)]
+    for k in (14, 28):
+        clips[k]["transition_in"] = {"type": "dissolve", "duration": 0.1}
+    graph = compile_render(_comp(clips), MEDIA).graph
+    assert graph.count("concat=n=2:v=1:a=0,settb=AVTB") == 39
+    assert graph.count("fps=30,settb=AVTB[vx") == 3
+
+
 def test_timebase_normalized_for_joins():
     """Every join input must sit on tb=AVTB: per-clip chains end with
     settb/asettb and each concat re-asserts it. A concat-produced accumulator
-    on a stray timebase fed into xfade aborts the graph with EINVAL (-22) —
-    the 'transition on the last clip of a ≥3-clip track' bug."""
+    on a stray timebase fed into xfade aborts the graph with EINVAL (-22), as
+    a transition on the last clip of a ≥3-clip track would."""
     plan = compile_render(_comp([
         {"src": "a.mp4", "in": 0, "out": 2},
         {"src": "a.mp4", "in": 3, "out": 5},
@@ -99,7 +112,10 @@ def test_timebase_normalized_for_joins():
          "transition_in": {"type": "dissolve", "duration": 0.4}},
     ]), MEDIA)
     assert "settb=AVTB" in plan.graph
+    # The cut's frames go back on the grid before the dissolve.
     assert "concat=n=2:v=1:a=0,settb=AVTB" in plan.graph
+    assert any(ln.split("]", 1)[1].startswith("fps=30,settb=AVTB")
+               for ln in plan.graph.splitlines() if ln.startswith("[vx"))
     assert "concat=n=2:v=0:a=1,asettb=AVTB" in plan.graph
     assert "xfade=transition=fade" in plan.graph            # dissolve is a crossfade
     # silent source: anullsrc must be format-normalized too, or acrossfade
@@ -112,7 +128,7 @@ def test_timebase_normalized_for_joins():
 def test_image_chain_keeps_cfr_for_transitions():
     """Image clips must apply setpts BEFORE fps: setpts clears the CFR
     metadata and xfade rejects a non-constant-rate input ("current rate of
-    1/0 is invalid") — an image on either side of a transition aborted the
+    1/0 is invalid"): an image on either side of a transition then aborts the
     graph with EINVAL (-22)."""
     plan = compile_render(_comp([
         {"image": "logo.png", "duration": 2.0},
@@ -157,8 +173,10 @@ def test_overlay_chain_shift_enable_and_alpha():
              "transform": {"scale": 0.5, "pos": [100, -50], "opacity": 0.8}},
         ]}]), MEDIA)
     g = plan.graph
-    assert "setpts=PTS+1.5/TB" in g
-    assert "enable='between(t,1.5,3.5)'" in g
+    # Frame 45 at 30 fps, a quarter frame early on the timeline's microsecond
+    # base; shown on frames 45 to 104, bounded half a frame either side.
+    assert "tpad=stop=1:stop_mode=clone,settb=AVTB,setpts=PTS+1491666" in g
+    assert "enable='between(t,1.483333,3.483333)'" in g
     assert "colorchannelmixer=aa=0.8" in g
     assert "fade=t=in:st=0:d=0.3:alpha=1" in g
     assert "fade=t=out:st=1.7:d=0.3:alpha=1" in g
@@ -198,8 +216,24 @@ def test_audio_track_delay_gain_and_duck():
     assert "volume=-8dB" in g
     assert "afade=t=in:st=0:d=1" in g
     assert "asplit=2" in g
-    assert "sidechaincompress=threshold=0.05:ratio=6:attack=20:release=400" in g
+    assert "sidechaincompress=threshold=0.005:ratio=1.8:attack=20:release=1000" in g
     assert "amix=inputs=2:duration=first:normalize=0" in g
+
+
+def test_an_edit_sound_never_dips_the_music():
+    """A clip add_sound_design placed (marked sfx) is mixed, and left out of
+    the duck key: the music dips under the voice-over, not under a click."""
+    plan = compile_render(_comp(
+        [{"src": "a.mp4", "in": 0, "out": 6}],
+        tracks_extra=[{"kind": "audio", "clips": [
+            {"src": "music.wav", "start": 0, "gain_db": -8, "duck": True},
+            {"src": "vo.wav", "start": 2},
+            {"src": "music.wav", "start": 3, "label": "sfx:click-a", "sfx": "click-a"},
+        ]}]), MEDIA)
+    g = plan.graph
+    assert g.count("asplit=2") == 2, "the base and the voice-over are keyed, the sound is not"
+    assert "amix=inputs=2:duration=first:normalize=0" in g
+    assert "amix=inputs=4:duration=first:normalize=0" in g, "the sound is still in the mix"
 
 
 def test_duck_keys_off_other_audio_clips_not_just_base():
@@ -215,9 +249,31 @@ def test_duck_keys_off_other_audio_clips_not_just_base():
     # music dips under the VO even when the base video is silent.
     assert g.count("asplit=2") == 2
     assert "amix=inputs=2:duration=first:normalize=0" in g
-    assert "sidechaincompress=threshold=0.05" in g
+    assert "sidechaincompress=threshold=0.005" in g
     # Final mix still carries base + VO + ducked music.
     assert "amix=inputs=3:duration=first:normalize=0" in g
+
+
+def test_a_muted_audio_clip_plays_nothing_and_dips_nothing():
+    """mute holds on an audio-track clip as on a base clip: the clip is no
+    input and is not mixed, and a muted voice-over keys no duck."""
+    bed = {"src": "music.wav", "start": 0, "gain_db": -8, "duck": True}
+    vo = {"src": "vo.wav", "start": 2}
+    muted_bed = compile_render(_comp(
+        [{"src": "b.mp4", "in": 0, "out": 6}],
+        tracks_extra=[{"kind": "audio", "clips": [{**bed, "mute": True}, vo]}]), MEDIA)
+    assert [src for _, src in muted_bed.inputs] == ["b.mp4", "vo.wav"]
+    assert "sidechaincompress" not in muted_bed.graph
+    assert "amix=inputs=2:duration=first:normalize=0" in muted_bed.graph
+
+    muted_vo = compile_render(_comp(
+        [{"src": "b.mp4", "in": 0, "out": 6}],
+        tracks_extra=[{"kind": "audio", "clips": [bed, {**vo, "mute": True}]}]), MEDIA)
+    g = muted_vo.graph
+    assert [src for _, src in muted_vo.inputs] == ["b.mp4", "music.wav"]
+    assert g.count("asplit=2") == 1, "only the base keys the duck"
+    assert "sidechaincompress=threshold=0.005" in g
+    assert "amix=inputs=2:duration=first:normalize=0" in g, "the base and the music"
 
 
 def test_loudnorm_token_only_in_final():

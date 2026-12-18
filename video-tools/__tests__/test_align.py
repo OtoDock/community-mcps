@@ -1,7 +1,8 @@
 """align_audio: the lag bounds and the sanity checks, on synthetic
-recordings whose true offset is known (the real failure this reproduces:
-a 13 s camera clip against a 50 s recorder file whose shared speech sat
-32.5 s in — the old symmetric clamp never searched past 13 s)."""
+recordings whose true offset is known. The shared sound may sit farther
+into the long file than the short one lasts (a 13 s camera clip whose
+speech is 32.5 s into a 50 s recorder file): a search bounded by the short
+file's length never finds it."""
 
 import asyncio
 

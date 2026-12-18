@@ -5,6 +5,8 @@ The transform's rules (``validate_transform``, through the clip hook
 (``piecewise``, ``zoompan_filter``). Times are clip-local seconds.
 """
 
+import math
+
 from edit.rules import in_range, issue
 from fftools import _f
 
@@ -13,6 +15,9 @@ from fftools import _f
 CLIP_KEYS = frozenset({"transform"})
 
 TRANSFORM_KEYS = {"scale", "pos", "opacity", "rotate", "keyframes"}
+# A base clip turns at most this far: it zooms in by the turn's cover factor
+# to keep the frame full, about 2x at 45 degrees on a 9:16 frame.
+MAX_BASE_TURN = 45
 
 
 def validate_clip(clip: dict, kind: str, where: str, issues: list, *,
@@ -29,10 +34,10 @@ def _validate_keyframes(kfs, where: str, issues: list, is_overlay: bool) -> None
     animated: set[str] = set()
     for kf in kfs:
         if isinstance(kf, dict):
-            animated |= set(kf) & {"scale", "pos"}
+            animated |= set(kf) & {"scale", "pos", "rotate"}
     if not animated:
         issue(issues, "error", where,
-              "keyframes must animate scale and/or pos: [{t, scale?, pos?}, …]")
+              "keyframes must animate scale, pos and/or rotate: [{t, scale?, pos?, rotate?}, …]")
         return
     if is_overlay and "scale" in animated:
         issue(issues, "error", where,
@@ -67,6 +72,12 @@ def _validate_keyframes(kfs, where: str, issues: list, is_overlay: bool) -> None
             if (not isinstance(pos, (list, tuple)) or len(pos) != 2
                     or not all(in_range(v, -8192, 8192) for v in pos)):
                 issue(issues, "error", w, "keyframe pos must be [x, y]")
+        if "rotate" in kf:
+            limit = 360 if is_overlay else MAX_BASE_TURN
+            if not in_range(kf["rotate"], -limit, limit):
+                issue(issues, "error", w,
+                      f"keyframe rotate must be -{limit}–{limit} degrees"
+                      + ("" if is_overlay else " on a base clip (it zooms in to keep the frame full)"))
 
 
 def validate_transform(tr: dict, where: str, issues: list, is_overlay: bool) -> None:
@@ -80,15 +91,20 @@ def validate_transform(tr: dict, where: str, issues: list, is_overlay: bool) -> 
               f"(accepted: {sorted(TRANSFORM_KEYS)})")
     if "keyframes" in tr and tr["keyframes"] is not None:
         _validate_keyframes(tr["keyframes"], where + ".keyframes", issues, is_overlay)
-        for static in ("scale", "pos"):
-            if static in tr:
+        # A static rotate tilts a clip whose keyframes move it (a tilted
+        # label that slides in); it conflicts only with keyframes that turn.
+        turns = isinstance(tr["keyframes"], list) and any(
+            isinstance(k, dict) and "rotate" in k for k in tr["keyframes"])
+        for static in ("scale", "pos", "rotate"):
+            if static in tr and (static != "rotate" or turns):
                 issue(issues, "error", where,
                       f"static '{static}' conflicts with keyframes — "
                       "put the starting value in the first keyframe instead")
     if "rotate" in tr:
         if not is_overlay:
             issue(issues, "error", where,
-                  "rotate is supported on overlay clips only")
+                  "a static rotate is for overlay clips; a base clip turns with "
+                  "keyframes: [{t, rotate}, …]")
         elif not in_range(tr["rotate"], -360, 360):
             issue(issues, "error", where, "rotate must be -360–360 degrees")
     if "scale" in tr and not in_range(tr["scale"], 0.05, 8.0):
@@ -164,3 +180,26 @@ def zoompan_filter(kfs: list[dict], w: int, h: int, fps: float) -> str:
     y_expr = f"(ih-ih/zoom)/2-({py})/zoom"
     return (f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}'"
             f":d=1:s={w}x{h}:fps={_f(fps)}")
+
+
+def moves(kfs: list[dict]) -> bool:
+    """Whether the keyframes move or zoom the frame (zoompan's work)."""
+    return any("scale" in kf or "pos" in kf for kf in kfs)
+
+
+def turn_filters(kfs: list[dict], w: int, h: int, bg: str, *, fill: bool) -> list[str]:
+    """A clip turning by its ``rotate`` keyframes, t clip-local. ``fill``
+    (a base clip): scaled once by the cover factor of its largest turn, so
+    no corner shows, then cropped back to the canvas. Else (an overlay) the
+    frame grows to hold every angle, transparent around it."""
+    points = keyframe_points(kfs, "rotate")
+    if not points:
+        return []
+    angle = f"a='({piecewise(points, 't')})*PI/180'"
+    if not fill:
+        return [f"rotate={angle}:c=black@0:ow='hypot(iw,ih)':oh=ow"]
+    worst = math.radians(max(abs(v) for _, v in points))
+    cover = math.cos(worst) + max(w / h, h / w) * math.sin(worst)
+    return [f"scale=trunc(iw*{_f(cover)}/2)*2:trunc(ih*{_f(cover)}/2)*2",
+            f"rotate={angle}:ow={w}:oh={h}:c={bg}"]
+

@@ -172,20 +172,25 @@ def render_threads() -> int:
     return min(cpu_count() + 1, _MAX_AUTO_THREADS)
 
 
-# What the tool's memory holds besides its ffmpeg runs: the server itself
-# (about 60 MB measured), and one browser capture beside a render (a 1080p
-# motion clip's Chromium, about 540 MB measured).
+# What the tool's memory holds besides the claims at the gate: the server
+# itself (about 60 MB measured), and room for the work that takes no claim:
+# an import's yt-dlp, stopped at 512 MB (ingest.ytdlp.MAX_RSS), the light
+# ffmpeg runs (``heavy=False``) and one search of a blur at a time
+# (``search_run``). Browser captures, clips and stills alike,
+# claim at the gate.
 SERVER_BYTES = 256e6
-CAPTURE_BYTES = 640e6
+UNCLAIMED_BYTES = 640e6
 MIN_BUDGET_BYTES = 512e6
 
 
 def render_budget_bytes() -> float:
     """The memory the heavy runs share: a render alone plans its windows
     against all of it, and ``heavy_run`` keeps the claims of the runs that go
-    at once within it. In a container, its limit less the server and one
-    browser capture; without a limit, 40% of physical RAM (other services
-    share the host). Override with VIDEO_TOOLS_RENDER_BUDGET_MB."""
+    at once within it. In a container, its limit less the server and the
+    room for work that takes no claim (``UNCLAIMED_BYTES``); without a
+    limit, 40% of physical RAM (other services share the host), and at least
+    60% or 1.5 GB, whichever is less. Override with
+    VIDEO_TOOLS_RENDER_BUDGET_MB."""
     env = os.environ.get("VIDEO_TOOLS_RENDER_BUDGET_MB")
     if env:
         try:
@@ -195,7 +200,7 @@ def render_budget_bytes() -> float:
                 "ignoring non-integer VIDEO_TOOLS_RENDER_BUDGET_MB=%r", env)
     limit = _cgroup_memory_limit_bytes()
     if limit is not None:
-        return max(MIN_BUDGET_BYTES, limit - SERVER_BYTES - CAPTURE_BYTES)
+        return max(MIN_BUDGET_BYTES, limit - SERVER_BYTES - UNCLAIMED_BYTES)
     try:
         total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     except (AttributeError, ValueError, OSError):
@@ -211,18 +216,19 @@ _SLACK = 1.0
 
 class _Gate:
     """At most ``MAX_RENDERS`` heavy runs at once, and the bytes they claim
-    within ``render_budget_bytes()``. A run alone is always let in, whatever
+    within ``render_budget_bytes()``, or ``most`` of them. A run alone is always let in, whatever
     it claims: a window over the budget still renders, by itself. First come,
     first served: a run waits behind every earlier waiter, so a big claim is
     never passed over by smaller ones."""
 
-    def __init__(self) -> None:
+    def __init__(self, most: int | None = None) -> None:
+        self.most = most
         self.held = 0
         self.claimed = 0.0
         self.line: collections.deque[tuple[float, asyncio.Future]] = collections.deque()
 
     def _fits(self, claim: float, budget: float) -> bool:
-        return self.held < MAX_RENDERS and (
+        return self.held < (self.most or MAX_RENDERS) and (
             self.held == 0 or self.claimed + claim <= budget + _SLACK)
 
     def _take(self, claim: float) -> None:
@@ -281,6 +287,27 @@ async def heavy_run(claim: float | None = None):
         yield
     finally:
         _gate.release(bytes_)
+
+
+_searches = _Gate(most=1)
+
+
+@contextlib.asynccontextmanager
+async def search_run(claim: float):
+    """Hold ``claim`` bytes for a blur's search of its frames, which runs for
+    minutes. One that fits the room for work that takes no claim
+    (``UNCLAIMED_BYTES``) stays outside the gate, where it would stop every
+    render, and has that room alone among searches. A bigger one takes its
+    turn at the gate."""
+    if claim > UNCLAIMED_BYTES:
+        async with heavy_run(claim):
+            yield
+        return
+    await _searches.acquire(claim)
+    try:
+        yield
+    finally:
+        _searches.release(claim)
 
 
 # ---------------------------------------------------------------------------
@@ -560,14 +587,9 @@ def _lists_other_files(path: str) -> bool:
     return head.startswith(_LIST_HEADS) or b"<MPD" in head
 
 
-async def probe(path: str) -> dict:
-    """ffprobe → parsed JSON with format + streams. A list of other files is
-    refused (``LIST_FORMATS``) by its first bytes, by the format it names,
-    and by the demuxers a person's file may be read with (``READ_GUARD``)."""
-    if await asyncio.to_thread(_lists_other_files, path):
-        raise FFmpegError(f"{path}: {LIST_REFUSED}")
-    argv = [FFPROBE, "-hide_banner", "-loglevel", "error",
-            "-print_format", "json", "-show_format", "-show_streams", path]
+async def _ffprobe(path: str, *show: str) -> dict:
+    """ffprobe's JSON about ``path``, which it opens through the door."""
+    argv = [FFPROBE, "-hide_banner", "-loglevel", "error", "-print_format", "json", *show, path]
     files = contextlib.ExitStack()
     try:
         argv, fds = await asyncio.to_thread(files.enter_context, bound_files(argv, last_is_input=True))
@@ -591,13 +613,70 @@ async def probe(path: str) -> dict:
             raise FFmpegError(UNREAD_KIND.format(name=Path(path).name))
         raise FFmpegError(f"ffprobe failed: {_stderr_tail(stderr, 400)}")
     try:
-        info = json.loads(stdout.decode())
+        return json.loads(stdout.decode())
     except json.JSONDecodeError as exc:
         raise FFmpegError(f"ffprobe returned unparseable output: {exc}")
+
+
+async def probe(path: str) -> dict:
+    """ffprobe → parsed JSON with format + streams. A list of other files is
+    refused (``LIST_FORMATS``) by its first bytes, by the format it names,
+    and by the demuxers a person's file may be read with (``READ_GUARD``)."""
+    if await asyncio.to_thread(_lists_other_files, path):
+        raise FFmpegError(f"{path}: {LIST_REFUSED}")
+    info = await _ffprobe(path, "-show_format", "-show_streams")
     names = str((info.get("format") or {}).get("format_name") or "").split(",")
     if LIST_FORMATS.intersection(names):
         raise FFmpegError(f"{path}: {LIST_REFUSED}")
     return info
+
+
+async def first_frame(path: str) -> dict:
+    """What ffprobe says of the first picture of a probed video: the fields
+    its stream does not carry (``interlaced_frame``, ``side_data_list``)."""
+    frames = (await _ffprobe(path, "-select_streams", "V:0", "-read_intervals", "%+#1",
+                             "-show_frames")).get("frames") or [{}]
+    return frames[0]
+
+
+# OpenCV hands back black pictures for a video whose pictures are two fields.
+INTERLACED = ("this video is interlaced, and this step sees only black in one. Save it once with "
+              "edit_video (a trim over its whole length), then use that file")
+
+
+async def refuse_interlaced(path: str, vs: dict) -> None:
+    """``ValueError`` with ``INTERLACED`` for a video OpenCV cannot see
+    (``vs`` is its stream)."""
+    if (vs.get("field_order") in ("tt", "bb", "tb", "bt")
+            or (await first_frame(path)).get("interlaced_frame")):
+        raise ValueError(INTERLACED)
+
+
+def video_start(raw: dict, vs: dict | None) -> float:
+    """Seconds into the file where its picture starts, when that is later
+    than the file itself by more than a frame (a cut copied without
+    re-encoding: the sound from 0, the picture from its next key frame);
+    0 otherwise. ffmpeg reads a file from its own start, so a clip's times
+    count from there."""
+    if not vs:
+        return 0.0
+    try:
+        first = float(vs.get("start_time"))
+        origin = float((raw.get("format") or {}).get("start_time") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    gap = first - origin
+    return round(gap, 6) if gap > 1.0 / max(stream_fps(vs), 1.0) else 0.0
+
+
+def picture_seconds(info: dict) -> float | None:
+    """How long a probed file's picture lasts, when its stream says so (an
+    MP4 does; a Matroska stream often does not): None otherwise."""
+    vs = video_stream(info)
+    try:
+        return float(vs["duration"]) if vs and vs.get("duration") not in (None, "N/A") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def video_stream(info: dict) -> dict | None:
@@ -913,3 +992,16 @@ def frame_bytes_per_pixel(pix_fmt: str | None) -> float:
         samples += 1.0
     bits = int(depth or 8)
     return samples * (1 if bits <= 8 else 2 if bits <= 16 else 4)
+
+
+def sampling_and_bits(pix_fmt: str | None) -> tuple[str, int]:
+    """A YUV format's colour sampling and its bits a sample, by its name:
+    ``("422", 10)`` for yuv422p10le. Any other counts as 8-bit 4:2:0."""
+    name = str(pix_fmt or "").lower()
+    name = name[:-2] if name.endswith(("le", "be")) else name
+    if m := re.fullmatch(r"p([024])(\d\d)", name):
+        return {"0": "420", "2": "422", "4": "444"}[m[1]], int(m[2])
+    m = _PLANAR_RE.fullmatch(name)
+    if m and m[2] in _CHROMA_SAMPLES:
+        return m[2], int(m[3] or 8)
+    return "420", 8

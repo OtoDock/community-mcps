@@ -20,20 +20,31 @@ D overlaps the incoming clip D seconds into its predecessor, so the xfade
 
 from dataclasses import dataclass, field
 
+import math
 import audiofx as audiofx_mod
 import captions as captions_mod
 import color as color_mod
 import composition as comp_mod
+import edit
 import slowmo as slowmo_mod
 import speedramp as speedramp_mod
 import stab as stab_mod
 import transitions as transitions_mod
-from edit.keyframes import keyframe_pos_points, piecewise, zoompan_filter
+from edit.keyframes import keyframe_pos_points, piecewise, turn_filters, zoompan_filter
+from edit.keyframes import moves as keyframe_moves
+from edit import split as split_mod
 from fftools import _f, atempo_chain, ff_color, render_threads
 
 _AUDIO_NORM = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
-_DUCK_DEFAULTS = {"threshold": 0.05, "ratio": 6, "attack": 20, "release": 400}
+# The duck under a voice, measured on the tool's own render with the music
+# 6 dB under the voice where nobody speaks: about 13 to 15 dB under the
+# words, and held through the voice's phrase pauses (a release of 1 s) so
+# the voice stands about 14 dB over the music there, as professionals mix
+# it; the music comes back in the longer stretches with no speech. A low
+# threshold and a gentle ratio keep the depth near that for quiet and loud
+# voices alike.
+_DUCK_DEFAULTS = {"threshold": 0.005, "ratio": 1.8, "attack": 20, "release": 1000}
 
 
 @dataclass
@@ -64,7 +75,7 @@ class _GraphBuilder:
         self._n += 1
         return f"{prefix}{self._n}"
 
-    def media_input(self, path: str, seek: float = 0.0) -> int:
+    def media_input(self, path: str, seek: float = 0.0, own: bool = False) -> int:
         """Shared input for a media path (trim happens in-graph). Alpha WebM
         needs the libvpx decoder forced or transparency decodes as opaque
         black. ``seek`` emits an input-level `-ss` (decode-accurate: ffmpeg
@@ -72,8 +83,8 @@ class _GraphBuilder:
         sub-clip never decodes the whole source; the caller rebases its
         in-graph trims by the same amount. Inputs are shared per
         (path, seek) — two sub-clips of one source at different seeks stay
-        distinct inputs."""
-        key = (path, round(seek, 6))
+        distinct inputs. ``own``: an input of its own, shared with none."""
+        key = (path, round(seek, 6), len(self.inputs) if own else None)
         if key not in self._media_index:
             opts: list[str] = list(self._threads)
             if seek > 0:
@@ -198,15 +209,25 @@ def _graded_chain(g: _GraphBuilder, src: str, before: list[str],
                   spec: dict | None, luts: dict[str, str], after: list[str],
                   out: str, *, pix: str = "yuv420p",
                   pre_grade: list[str] | None = None,
-                  source: str | None = None) -> str:
+                  source: str | None = None,
+                  project: dict | None = None,
+                  pins: list[str] | None = None) -> str:
     """Emit src → out with the grade in the middle. With `strength` < 1 the
     creative block is mixed against the ungraded frame: split → grade →
     blend (graded on the first input, opacity = strength), both branches
-    pinned to `pix` so blend sees one format. Strength 1 stays a flat chain
-    — no graph churn for existing compositions. `source` names a source
-    filter (fills) instead of an input label."""
+    pinned to `pix` so blend sees one format. Strength 1 is one flat chain,
+    with no split and no blend. `source` names a source
+    filter (fills) instead of an input label. `project` is the project's
+    grade (color.project_grade), with its own strength, a footage clip's
+    only: it comes after the clip's own grade and everything in `after`
+    (its colour keys, finishing, transition effects) and before `pins`."""
+    if project:
+        mid = _graded_chain(g, src, before, spec, luts, after, g.label("vcg"), pix=pix,
+                            pre_grade=pre_grade, source=source)
+        return _graded_chain(g, mid, [], project, luts, pins or [], out, pix=pix)
+    after = after + (pins or [])
     pre, creative, post, strength = _grade_parts(spec, luts)
-    pre = (pre_grade or []) + pre
+    pre = pre + (pre_grade or [])
 
     def emit(label_src, filters, label_out):
         filters = [f for f in filters if f] or ["null"]
@@ -302,6 +323,14 @@ def _letterbox_filters(proj: dict, w: int, h: int) -> list[str]:
             f"drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill"]
 
 
+def _correct_filters(clip: dict) -> list[str]:
+    """The clip's own correction (the renderer measured it into ``_correct``)
+    before any match or look: after the HDR conversion, so it corrects the
+    picture the timeline shows."""
+    cube = (clip.get("_correct") or {}).get("cube")
+    return [f"lut3d=file='{cube}'"] if cube else []
+
+
 def _match_filters(clip: dict) -> list[str]:
     """Single-reference shot match: the renderer-generated LUT (`_match`
     with a tmp-staged cube) applies BEFORE any creative grade — normalize
@@ -311,6 +340,17 @@ def _match_filters(clip: dict) -> list[str]:
     if m and m.get("cube"):
         return [f"lut3d=file='{m['cube']}'"]
     return []
+
+
+def _painted(clip: dict, cin: float, cout: float, seek: float):
+    """``(path, in, out, seek)`` of the file a clip's video reads: its
+    painted copy (``_inpaint``, which starts at the source second it was
+    painted from) or its source."""
+    paint = clip.get("_inpaint")
+    if not paint:
+        return clip["src"], cin, cout, seek
+    shift = float(paint["start"])
+    return paint["src"], cin - shift, cout - shift, max(0.0, seek - shift) if seek else 0.0
 
 
 def clip_span(clip: dict, media_info: dict) -> tuple[float, float, float]:
@@ -329,11 +369,14 @@ def _duration_pin(clip: dict, media_info: dict, fps: float) -> list[str]:
     frame's pts lands before 'out' — and slow motion divides the deficit
     by the speed. Without the pin the whole timeline drifts: xfade offsets
     fire late, preset windows mistime, and the (sample-exact) audio runs
-    long against the video. Found live: a 6-segment VFR ramp came out
-    0.8 s short of compute_timeline. The trailing fps= re-stamps the CFR
-    rate metadata the trim clears — xfade rejects a rate-less input."""
-    dur = (clip_span(clip, media_info)[2]) / float(clip.get("speed", 1.0))
-    return ["tpad=stop=-1:stop_mode=clone", f"trim=end={_f(dur)}",
+    long against the video (measured: a 6-segment VFR ramp comes out
+    0.8 s short of compute_timeline). The trailing fps= re-stamps the CFR
+    rate metadata the trim clears — xfade rejects a rate-less input. The
+    pin counts frames (``comp_mod.clip_frames``, the timeline's own rule),
+    as fills and stills do: a pin by time rounds its own way, and a clip
+    of 1.55 s at 30 fps comes out a frame longer than the timeline places it."""
+    return ["tpad=stop=-1:stop_mode=clone",
+            f"trim=end_frame={comp_mod.clip_frames(clip, media_info, fps)}",
             f"fps={_f(fps)}"]
 
 
@@ -347,35 +390,71 @@ def _preset_fx(base_clips: list, base_entries: list, i: int,
         t = tr.get("type")
         return transitions_mod.is_preset(t) or transitions_mod.is_xfade_preset(t)
 
+    def length(tr):
+        # An overlapping preset styles the overlap the timeline placed (its
+        # default 0.5 s, whole frames); a cut preset its own window.
+        if transitions_mod.is_xfade_preset(tr.get("type")):
+            return comp_mod.frames_for(comp_mod.transition_seconds(tr), fps) / fps
+        return comp_mod.transition_seconds(tr)
+
     fx: list[str] = []
     tr = base_clips[i].get("transition_in") or {}
     if i > 0 and styled(tr):
-        fx += transitions_mod.head_filters(
-            tr["type"], float(tr.get("duration", 0.3)), w, h, fps, tr)
+        fx += transitions_mod.head_filters(tr["type"], length(tr), w, h, fps, tr)
     if i + 1 < len(base_clips):
         nxt = base_clips[i + 1].get("transition_in") or {}
         if styled(nxt):
             fx += transitions_mod.tail_filters(
-                nxt["type"], float(nxt.get("duration", 0.3)), w, h, fps,
+                nxt["type"], length(nxt), w, h, fps,
                 base_entries[i]["duration"], nxt)
     return fx
+
+
+# The fade either side of a hard cut in the sound: long enough that the wave
+# cannot jump (a click), short enough to be heard as nothing.
+DECLICK_S = 0.006
+
+
+def _hard_join(base_clips: list, i: int) -> bool:
+    """Whether the sound of base clip i meets its predecessor's with no
+    crossfade: a cut or a cut preset. The pieces of one speed ramp continue
+    one source and are left alone, and so is a join a DJ move wrote."""
+    if i <= 0 or i >= len(base_clips):
+        return False
+    if (base_clips[i].get("_join_audio") or {}).get("head"):
+        # A DJ move wrote both sides of this join (edit.djmoves): its sound
+        # crosses the cut, so a fade there would dip it.
+        return False
+    ramp = base_clips[i].get("_ramp")
+    if ramp and ramp.get("seg", 0) > 0:
+        return False
+    tr = base_clips[i].get("transition_in") or {}
+    kind = tr.get("type", "cut")
+    return kind == "cut" or transitions_mod.is_preset(kind)
 
 
 def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
                       w: int, h: int, fps: float, bg: str,
                       luts: dict[str, str],
-                      trans_fx: list[str] | None = None) -> str:
+                      trans_fx: list[str] | None = None,
+                      project: dict | None = None, canvas_scale: float = 1.0) -> str:
     kind = comp_mod.clip_source_kind(clip)
     speed = float(clip.get("speed", 1.0))
     tr = clip.get("transform") or {}
     kfs = tr.get("keyframes")
     if kfs:
-        motion = [zoompan_filter(kfs, w, h, fps)]
+        motion = (([zoompan_filter(kfs, w, h, fps)] if keyframe_moves(kfs) else [])
+                  + turn_filters(kfs, w, h, ff_color(bg), fill=True))
     else:
         motion = _zoom_filters(float(tr.get("scale", 1.0)),
                                float((tr.get("pos") or [0, 0])[0]),
                                float((tr.get("pos") or [0, 0])[1]), w, h, bg)
     spec = clip.get("color")
+    # The project's grade reaches footage only: a still, a fill or a clip the
+    # tool made is a graphic and keeps its colours (color.is_footage). A split
+    # hands it on to its cells, which are footage, never to its own fill.
+    cells_grade = project
+    project = project if color_mod.is_footage(clip, media_info) else None
     # settb=AVTB: every base clip leaves its chain on ONE explicit timebase.
     # Without it, a concat-produced fold accumulator can carry a different tb
     # than the next clip's chain, and feeding that pair into xfade makes
@@ -384,17 +463,22 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
     # as the timeline's Rec.709/limited (metadata — the conversion happened
     # at the fit scale), so folds see uniform properties and the encoder
     # writes a truthful VUI + colr.
-    after = (_finish_filters(clip) + (trans_fx or [])
-             + ["format=yuv420p", color_mod.OUTPUT_PIN, "setsar=1", "settb=AVTB"])
+    after = (edit.video_filters("graded", clip, fps=fps)
+             + _finish_filters(clip) + (trans_fx or []))
+    pins = ["format=yuv420p", color_mod.OUTPUT_PIN, "setsar=1", "settb=AVTB"]
     out = g.label("vb")
 
+    if clip.get("split"):
+        picture = split_mod.composite(g, clip, media_info, w, h, fps, bg, luts, canvas_scale,
+                                      project=cells_grade)
+        return _graded_chain(g, picture, [], spec, luts, after, out, pins=pins)
     if kind == "fill":
         dur = float(clip["duration"])
         # color=…:d=X emits ceil(X·fps) frames while the media pin emits
         # round-half-away(X·fps) — for frac(d·fps) ∈ (0, 0.5) that is one
         # frame MORE per fill, and window_pruned's fill substitutions
-        # accumulated the overshoot until every window opened on bare
-        # background frames (the windowed "black flash" bug, 2026-08). Over-generate
+        # would add the overshoot up until a window opens on bare
+        # background frames (a black flash at the window's start). Over-generate
         # one frame, then pin to the exact media frame count; the source
         # runs at r=fps so end_frame counts project frames exactly, and the
         # trailing fps= re-stamps the rate metadata trim clears.
@@ -406,7 +490,7 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
         pin = ["format=gbrp", f"scale={color_mod.OUTPUT_MATRIX_OPTS}",
                f"trim=end_frame={comp_mod.frames_for(dur, fps)}",
                f"fps={_f(fps)}", "format=yuv420p"]
-        return _graded_chain(g, "", pin, spec, luts, after, out, source=src)
+        return _graded_chain(g, "", pin, spec, luts, after, out, source=src, project=project, pins=pins)
 
     if kind == "image":
         dur = float(clip["duration"])
@@ -414,7 +498,7 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
         # setpts BEFORE fps (matching the media branch): setpts clears the
         # stream's CFR metadata, and xfade rejects a non-constant-rate input
         # ("current rate of 1/0 is invalid") — an image clip on either side
-        # of a transition killed the whole graph with EINVAL (-22).
+        # of a transition would end the whole graph with EINVAL (-22).
         # The end_frame pin makes the count demuxer-independent: `-loop 1
         # -t D` happens to emit round(d·fps) on ffmpeg 7.x, but that is
         # image2 behavior, not a contract — pin it like fills and media.
@@ -423,7 +507,7 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
                    f"fps={_f(fps)}"]
         filters += _fit_filters(clip.get("fit", "cover"), w, h, bg)
         return _graded_chain(g, f"{idx}:v", filters + motion, spec, luts,
-                             after, out)
+                             after, out, pre_grade=_correct_filters(clip), project=project, pins=pins)
 
     slomo = clip.get("_slomo")
     if slomo:
@@ -437,7 +521,8 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
         # opened with -ss, so its timestamps are rebased — the trim must
         # subtract the same amount or it would skip past the whole piece.
         seek = float(clip.get("_seek", 0.0))
-        idx = g.media_input(clip["src"], seek=seek)
+        src, cin, cout, seek = _painted(clip, cin, cout, seek)
+        idx = g.media_input(src, seek=seek)
         filters = [f"trim=start={_f(cin - seek)}:end={_f(cout - seek)}"]
         if speed != 1.0:
             filters.append(f"setpts=(PTS-STARTPTS)/{_f(speed)}")
@@ -446,6 +531,7 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
     # The colour declaration goes before anything that may convert to RGB
     # (stabilization's unsharp is YUV, but keep the contract simple: first).
     filters.append(_head_tag(clip, media_info))
+    filters += edit.video_filters("source", clip, fps=fps)
     if not slomo:
         filters += _stab_filters(clip)
         filters += _blend_interp_filter(clip, media_info, fps, speed)
@@ -458,10 +544,10 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
     if m and m.get("a"):
         # Ramped two-endpoint match (AI-bridge joins): dissolve between two
         # GRADES of the same footage — an invisible grade ramp; the cuts
-        # themselves stay hard cuts (chosen over a
-        # concealer micro-crossfade). T is clip-local after setpts, so the
-        # blend weight runs 0→1 across the clip's duration.
-        pre = g.chain(f"{idx}:v", filters + motion, g.label("vpre"))
+        # themselves stay hard cuts, with no crossfade to hide them. T is
+        # clip-local after setpts, so the blend weight runs 0→1 across the
+        # clip's duration.
+        pre = g.chain(f"{idx}:v", filters + motion + _correct_filters(clip), g.label("vpre"))
         s1, s2 = g.label("vma"), g.label("vmb")
         g.chains.append(f"[{pre}]split=2[{s1}][{s2}]")
         ga = g.chain(s1, [f"lut3d=file='{m['a']}'"], g.label("vga"))
@@ -470,13 +556,15 @@ def _base_video_chain(g: _GraphBuilder, clip: dict, media_info: dict,
             ga, gb,
             f"blend=all_expr='A+(B-A)*min(T/{_f(float(m['duration']))},1)'",
             g.label("vmr"))
-        return _graded_chain(g, mixed, [], spec, luts, after, out)
+        return _graded_chain(g, mixed, [], spec, luts, after, out, project=project, pins=pins)
     return _graded_chain(g, f"{idx}:v", filters + motion, spec, luts, after,
-                         out, pre_grade=_match_filters(clip))
+                         out, pre_grade=_correct_filters(clip) + _match_filters(clip), project=project,
+                         pins=pins)
 
 
 def _base_audio_chain(g: _GraphBuilder, clip: dict, media_info: dict,
-                      timeline_dur: float) -> str:
+                      timeline_dur: float,
+                      declick: tuple[bool, bool] = (False, False)) -> str:
     kind = comp_mod.clip_source_kind(clip)
     out = g.label("ab")
     has_audio = (kind == "media"
@@ -489,23 +577,119 @@ def _base_audio_chain(g: _GraphBuilder, clip: dict, media_info: dict,
             [f"atrim=0:{_f(timeline_dur)}", "asetpts=PTS-STARTPTS",
              _AUDIO_NORM, "asettb=AVTB"], out)
 
-    cin, cout, _ = clip_span(clip, media_info)
-    speed = float(clip.get("speed", 1.0))
     # The time_range slice path compiles pruned comps with audio, so a
     # sub-clip's -ss rebase applies to its audio trim too (same shared
     # (path, seek) input as the video branch).
     seek = float(clip.get("_seek", 0.0))
-    filters = [f"atrim=start={_f(cin - seek)}:end={_f(cout - seek)}",
+    # The sound lasts what the picture does: the clip's whole frames as the
+    # timeline placed it (``timeline_dur``), then padded or cut to that many
+    # samples. Its own length (out - in) differs by up to half a frame, and
+    # the difference added up over the cuts: 20 cuts of 1.55 s at 30 fps put
+    # the sound 0.35 s late.
+    samples = round(timeline_dur * 48000)
+    joined = clip.get("_join_audio")
+    if joined:
+        # The clip's whole sound with its DJ moves in it (edit.djmoves),
+        # written for the same frames.
+        filters = ["asetpts=PTS-STARTPTS"]
+        idx = g.media_input(joined["src"])
+    else:
+        filters = base_audio_filters(clip, media_info, seek=seek, timeline_dur=timeline_dur)
+        idx = g.media_input(clip["src"], seek=seek)
+    if declick[0]:
+        filters.append(f"afade=t=in:d={_f(DECLICK_S)}")
+    if declick[1]:
+        filters.append(f"afade=t=out:st={_f(max(0.0, timeline_dur - DECLICK_S))}"
+                       f":d={_f(DECLICK_S)}")
+    filters.append(_AUDIO_NORM)
+    filters += [f"apad=whole_len={samples}", f"atrim=end_sample={samples}", "asettb=AVTB"]
+    return g.chain(f"{idx}:a", filters, out)
+
+
+def _ramp_groups(base_clips: list) -> dict[int, int]:
+    """``{first: last}`` for each run of two or more pieces of one speed ramp
+    in a row (``speedramp.expand_clip``): the same source, each piece's
+    ``in`` where the one before ended. A piece with a DJ move's own sound
+    stays out (it plays its file)."""
+    groups: dict[int, int] = {}
+    i = 0
+    while i < len(base_clips):
+        first = base_clips[i]
+        j = i
+        while (first.get("_ramp") and not first.get("_join_audio") and j + 1 < len(base_clips)):
+            here, nxt = base_clips[j], base_clips[j + 1]
+            ramp, after = here.get("_ramp") or {}, nxt.get("_ramp") or {}
+            if (not after or nxt.get("_join_audio") or nxt.get("src") != here.get("src")
+                    or after.get("seg") != ramp.get("seg", -2) + 1
+                    or abs(float(nxt.get("in", 0.0)) - float(here.get("out", -1.0))) > 1e-6):
+                break
+            j += 1
+        if j > i:
+            groups[i] = j
+        i = j + 1
+    return groups
+
+
+def _ramp_audio_chain(g: _GraphBuilder, pieces: list[dict], media_info: dict,
+                      durations: list[float], declick: tuple[bool, bool]) -> str:
+    """One speed ramp's sound as one chain: the source read once over the
+    pieces' whole frames, one ``atempo`` stepped to each piece's speed at the
+    source time it starts (``asendcmd``), then padded once to the pieces'
+    samples. Each piece padded or cut to its own frames left a gap or a cut
+    mid-wave at every inner join (atempo does not give a short piece the
+    samples asked): a click 27 to 30 times the sound's own steps."""
+    first, last = pieces[0], pieces[-1]
+    total = sum(durations)
+    mi = media_info.get(first.get("src"), {})
+    if not mi.get("has_audio") or first.get("mute"):
+        return _base_audio_chain(g, {"fill": "black", "duration": total}, media_info, total)
+    seek = float(first.get("_seek", 0.0))
+    cin = float(first.get("in", 0.0))
+    speeds = [float(p.get("speed", 1.0)) for p in pieces]
+    reads = [d * s for d, s in zip(durations, speeds)]
+    # atempo takes 0.5 to 100: a slower speed is several stages, each its root.
+    stages = max(1, math.ceil(math.log(min(speeds)) / math.log(0.5))) if min(speeds) < 0.5 else 1
+    commands, at = [], 0.0
+    for k in range(1, len(pieces)):
+        at += reads[k - 1]
+        commands += [f"{_f(round(at, 6))} atempo@ramp{n} tempo {_f(round(speeds[k] ** (1 / stages), 6))}"
+                     for n in range(stages)]
+    filters = [f"atrim=start={_f(cin - seek)}:end={_f(cin - seek + sum(reads))}",
+               "asetpts=PTS-STARTPTS"]
+    if commands:
+        filters.append(f"asendcmd=c='{';'.join(commands)}'")
+    filters += [f"atempo@ramp{n}={_f(round(speeds[0] ** (1 / stages), 6))}" for n in range(stages)]
+    filters += _gain_filters(first, first.get("volume_db"))
+    filters += audiofx_mod.clip_chain(first.get("audio"))
+    ends = {k: v for k, v in (("audio_fade_in", first.get("audio_fade_in")),
+                              ("audio_fade_out", last.get("audio_fade_out"))) if v is not None}
+    filters += _audio_fades(ends, total, "audio_fade_in", "audio_fade_out")
+    if declick[0]:
+        filters.append(f"afade=t=in:d={_f(DECLICK_S)}")
+    if declick[1]:
+        filters.append(f"afade=t=out:st={_f(max(0.0, total - DECLICK_S))}:d={_f(DECLICK_S)}")
+    samples = round(total * 48000)
+    filters += [_AUDIO_NORM, f"apad=whole_len={samples}", f"atrim=end_sample={samples}", "asettb=AVTB"]
+    idx = g.media_input(first["src"], seek=seek)
+    return g.chain(f"{idx}:a", filters, g.label("ab"))
+
+
+def base_audio_filters(clip: dict, media_info: dict, seek: float = 0.0,
+                       timeline_dur: float | None = None) -> list[str]:
+    """A base clip's sound as it plays: its span, speed, gain, audio chain
+    and fades, before the timeline's sample format. ``timeline_dur`` is the
+    time the timeline gives the clip (its whole frames): the source is read
+    for that long at the clip's speed. Without it, the clip's own span."""
+    cin, cout, _ = clip_span(clip, media_info)
+    speed = float(clip.get("speed", 1.0))
+    played = (cout - cin) / speed if timeline_dur is None else timeline_dur
+    filters = [f"atrim=start={_f(cin - seek)}:end={_f(cin - seek + played * speed)}",
                "asetpts=PTS-STARTPTS"]
     filters += atempo_chain(speed)
     filters += _gain_filters(clip, clip.get("volume_db"))
     filters += audiofx_mod.clip_chain(clip.get("audio"))
-    filters += _audio_fades(clip, (cout - cin) / speed,
-                            "audio_fade_in", "audio_fade_out")
-    filters.append(_AUDIO_NORM)
-    filters.append("asettb=AVTB")
-    idx = g.media_input(clip["src"], seek=seek)
-    return g.chain(f"{idx}:a", filters, out)
+    filters += _audio_fades(clip, played, "audio_fade_in", "audio_fade_out")
+    return filters
 
 
 def _gain_filters(clip: dict, static) -> list[str]:
@@ -544,9 +728,9 @@ def _fold_luma_wipe(g: _GraphBuilder, va: str, vb: str,
     concat. Same timeline semantics as an xfade at (offset, tdur)."""
     # Every segment ends on an explicit format pin: format constraints
     # back-propagate through format-agnostic filters (split/trim/setpts),
-    # and an unpinned graph let the mask's gray requirement grayscale the
-    # ENTIRE upstream timeline (seen in production). extractplanes=y
-    # (not format=gray) taps the luma without constraining its input.
+    # and an unpinned graph lets the mask's gray requirement grayscale the
+    # ENTIRE upstream timeline. extractplanes=y (not format=gray) taps the
+    # luma without constraining its input.
     end = offset + tdur
     vaM, vaO = g.label("vw"), g.label("vw")
     g.chains.append(f"[{va}]split=2[{vaM}][{vaO}]")
@@ -573,74 +757,174 @@ def _fold_luma_wipe(g: _GraphBuilder, va: str, vb: str,
     wiped = g.chain(wipe, ["format=yuv420p", "settb=AVTB"], g.label("vw"))
     out = g.label("vx")
     # fps= re-establishes CFR metadata: the trim/setpts segments clear it,
-    # and a later xfade rejects a non-CFR accumulator with EINVAL (-22) —
-    # hit live on a reel with fadeblack after the wipe.
+    # and a later xfade (a fadeblack after the wipe) rejects a non-CFR
+    # accumulator with EINVAL (-22).
     g.chains.append(f"[{va_pre}][{wiped}][{vb_rest}]"
                     f"concat=n=3:v=1:a=0,fps={_f(fps)},settb=AVTB[{out}]")
     return out
 
 
+def _fold_overlap(g: _GraphBuilder, va: str, vb: str, offset: float, tdur: float,
+                  fps: float, join) -> str:
+    """A join built from its two overlap pieces: the accumulator split at the
+    overlap, ``join(outgoing, incoming) -> label`` makes the overlap's frames
+    (planar 4:4:4 in, any format out), then the pieces are reassembled with
+    concat as ``_fold_luma_wipe`` does. Same timeline semantics as an xfade
+    at (offset, tdur)."""
+    end = offset + tdur
+    vaM, vaO = g.label("vh"), g.label("vh")
+    g.chains.append(f"[{va}]split=2[{vaM}][{vaO}]")
+    va_pre = g.chain(vaM, [f"trim=end={_f(offset)}", "setpts=PTS-STARTPTS",
+                           "settb=AVTB", "format=yuv420p"], g.label("vh"))
+    va_ov = g.chain(vaO, [f"trim=start={_f(offset)}:end={_f(end)}",
+                          "setpts=PTS-STARTPTS", "settb=AVTB",
+                          "format=yuv444p"], g.label("vh"))
+    vbO, vbR = g.label("vh"), g.label("vh")
+    g.chains.append(f"[{vb}]split=2[{vbO}][{vbR}]")
+    vb_ov = g.chain(vbO, [f"trim=end={_f(tdur)}", "setpts=PTS-STARTPTS",
+                          "settb=AVTB", "format=yuv444p"], g.label("vh"))
+    vb_rest = g.chain(vbR, [f"trim=start={_f(tdur)}", "setpts=PTS-STARTPTS",
+                            "settb=AVTB", "format=yuv420p"], g.label("vh"))
+    joined = g.chain(join(va_ov, vb_ov), ["format=yuv420p", "settb=AVTB"], g.label("vh"))
+    out = g.label("vx")
+    # fps= re-establishes CFR metadata the trim/setpts segments clear (a later
+    # xfade rejects a non-CFR accumulator, see _fold_luma_wipe).
+    g.chains.append(f"[{va_pre}][{joined}][{vb_rest}]"
+                    f"concat=n=3:v=1:a=0,fps={_f(fps)},settb=AVTB[{out}]")
+    return out
+
+
+def _fold_strip(g: _GraphBuilder, va: str, vb: str, offset: float, tdur: float,
+                fps: float, w: int, h: int, name: str) -> str:
+    """Strip join (whips, slides): the two overlap pieces side by side as one
+    strip (planar 4:4:4, so every plane slides and blurs by the same
+    pixels), a crop sliding one frame along it, the motion blur on the
+    result."""
+    def join(a_ov: str, b_ov: str) -> str:
+        stack, incoming_first = transitions_mod.strip_layout(name)
+        first, second = (b_ov, a_ov) if incoming_first else (a_ov, b_ov)
+        strip = g.label("vh")
+        g.chains.append(f"[{first}][{second}]{stack}=inputs=2[{strip}]")
+        return g.chain(strip, [transitions_mod.strip_crop(name, tdur, w, h),
+                               *transitions_mod.strip_blur(name, tdur, w, h, fps)],
+                       g.label("vh"))
+    return _fold_overlap(g, va, vb, offset, tdur, fps, join)
+
+
+def _fold_zoom_dissolve(g: _GraphBuilder, va: str, vb: str, offset: float, tdur: float,
+                        fps: float, w: int, h: int) -> str:
+    """``zoomin``: the outgoing piece pushes in (``zoom_dissolve_filters``)
+    while the incoming one fades in over it."""
+    def join(a_ov: str, b_ov: str) -> str:
+        # xfade takes only constant-rate inputs on one timebase: the trims
+        # cleared the rate, zoompan writes its own timebase.
+        zoomed = g.chain(a_ov, [*transitions_mod.zoom_dissolve_filters(tdur, w, h, fps),
+                                f"fps={_f(fps)}", "settb=AVTB"], g.label("vh"))
+        incoming = g.chain(b_ov, [f"fps={_f(fps)}", "settb=AVTB"], g.label("vh"))
+        return g.chain2(zoomed, incoming,
+                        f"xfade=transition=fade:duration={_f(tdur)}:offset=0",
+                        g.label("vh"))
+    return _fold_overlap(g, va, vb, offset, tdur, fps, join)
+
+
 def _fold_base(g: _GraphBuilder, vlabels: list[str] | None,
                alabels: list[str] | None, timeline: list[dict],
-               fps: float = 30.0) -> tuple[str, str]:
+               fps: float = 30.0, width: int = 0, height: int = 0,
+               kept_whole: dict | None = None) -> tuple[str, str]:
     """Pairwise-fold the base clips. Either stream list may be None when the
     plan is video-only (frame extraction) or audio-only (loudnorm pass 1).
 
     Invariant: the accumulator is always on tb=AVTB. Per-clip chains end with
     settb/asettb, and each concat re-asserts it — concat may pick its own
     output timebase, and an off-timebase accumulator fed into a later
-    xfade/acrossfade kills the whole graph with EINVAL (-22)."""
+    xfade/acrossfade kills the whole graph with EINVAL (-22).
+
+    Each concat truncates a 1/30 s frame to whole microseconds, so after a
+    few cuts the frames sit early: an overlap's first frame went to the clip
+    before it, and an overlay showed its frame before. ``fps=`` puts them
+    back on the grid where it counts, before an overlap and at the fold's
+    end, once each: one after every cut held frames of its own, and doubled
+    the memory of a window of a hundred cuts."""
     v = vlabels[0] if vlabels else ""
     a = alabels[0] if alabels else ""
     count = len(vlabels or alabels or [])
+    drifted = False
     for i in range(1, count):
         entry = timeline[i]
         trans = entry.get("transition")
+        if trans and vlabels and drifted:
+            v = g.chain(v, [f"fps={_f(fps)}", "settb=AVTB"], g.label("vx"))
+            drifted = False
         if trans:
             ttype = trans.get("type", "fade")
-            tdur = float(trans.get("duration", 0.5))
+            # The overlap the timeline placed (whole frames), so the picture
+            # and the sound overlap by the same time and stay in sync.
+            tdur = comp_mod.frames_for(comp_mod.transition_seconds(trans), fps) / fps
             if vlabels:
                 if ttype == "luma_wipe":
                     v = _fold_luma_wipe(g, v, vlabels[i],
                                         entry["start"], tdur, fps)
-                elif transitions_mod.needs_rgb(ttype):
-                    # Whip wrap expr runs in gbrp (full-size planes — yuv
-                    # chroma would wrap out of phase). No shared splits
-                    # here, so the gbrp constraint stops at the pinned
-                    # clip chains.
-                    va2 = g.chain(v, ["format=gbrp"], g.label("vx"))
-                    vb2 = g.chain(vlabels[i], ["format=gbrp"], g.label("vx"))
+                elif transitions_mod.is_strip(ttype):
+                    v = _fold_strip(g, v, vlabels[i], entry["start"], tdur, fps,
+                                    width, height, ttype)
+                elif ttype == "zoomin":
+                    v = _fold_zoom_dissolve(g, v, vlabels[i], entry["start"], tdur, fps,
+                                            width, height)
+                elif ttype in transitions_mod.WIPES:
+                    # The wipe's expression reads X against W: every plane
+                    # full-size. No shared splits here, so the format stops
+                    # at the pinned clip chains.
+                    va2 = g.chain(v, ["format=yuv444p"], g.label("vx"))
+                    vb2 = g.chain(vlabels[i], ["format=yuv444p"], g.label("vx"))
                     mixed = g.chain2(va2, vb2,
-                                     transitions_mod.xfade_option(
-                                         ttype, tdur, entry["start"]),
+                                     transitions_mod.xfade_option(ttype, tdur, entry["start"]),
                                      g.label("vx"))
-                    v = g.chain(mixed, ["format=yuv420p", "settb=AVTB"],
-                                g.label("vx"))
+                    v = g.chain(mixed, ["format=yuv420p", "settb=AVTB"], g.label("vx"))
                 else:
                     v = g.chain2(v, vlabels[i],
                                  transitions_mod.xfade_option(
                                      ttype, tdur, entry["start"]),
                                  g.label("vx"))
-            if alabels:
+            if alabels and alabels[i] is None:
+                pass
+            elif alabels and i in (kept_whole or {}):
+                # Both sides were written for this overlap (edit.djmoves): they sum as they are.
+                a = g.chain2(a, alabels[i], f"acrossfade=ns={kept_whole[i]}:c1=nofade:c2=nofade",
+                             g.label("ax"))
+            elif alabels:
                 a = g.chain2(a, alabels[i],
                              f"acrossfade=d={_f(tdur)}:c1=tri:c2=tri", g.label("ax"))
         else:
             if vlabels:
-                v = g.chain2(v, vlabels[i], "concat=n=2:v=1:a=0,settb=AVTB",
-                             g.label("vx"))
-            if alabels:
+                v = g.chain2(v, vlabels[i], "concat=n=2:v=1:a=0,settb=AVTB", g.label("vx"))
+                drifted = True
+            if alabels and alabels[i] is not None:
                 a = g.chain2(a, alabels[i], "concat=n=2:v=0:a=1,asettb=AVTB",
                              g.label("ax"))
+    if drifted:
+        v = g.chain(v, [f"fps={_f(fps)}", "settb=AVTB"], g.label("vx"))
     return v, a
+
+
+def overlay_window(start: float, end: float, fps: float) -> str:
+    """The overlay filter's ``enable`` for a clip shown on the frames from
+    its start up to its end, bounded half a frame either side: a frame's
+    time read back in seconds (0.19999… for frame 6 at 30 fps, 10/30 under
+    0.333333) never misses it. Every overlay of the timeline takes it."""
+    half = 0.5 / fps
+    return f"enable='between(t,{_f(round(start - half, 6))},{_f(round(end - half, 6))})'"
 
 
 def _overlay_chain(g: _GraphBuilder, clip: dict, media_info: dict,
                    fps: float, luts: dict[str, str],
-                   canvas_scale: float = 1.0) -> tuple[str, float, float, str, str]:
+                   canvas_scale: float = 1.0,
+                   project: dict | None = None) -> tuple[str, float, float, str, str]:
     """Prepare one overlay clip → (label, start, end, x_opt, y_opt).
 
-    Filter order: keying effects (native res) → scale → grade → alpha →
-    rotate → mask (alphamerge, scaled to the clip via scale2ref) →
+    Filter order: the source as edited (inpaint's copy, delogo) → keying effects
+    (native res) → scale → grade → the graded edits (color_keys) → alpha →
+    mask (alphamerge, the mask scaled to the clip via scale2ref) → rotate
+    (keyframes, then a static turn: the mask turns with the clip) →
     opacity → fades → timeline shift. Position comes back as ready overlay
     x=/y= option strings (single-quoted expressions when animated).
 
@@ -649,7 +933,9 @@ def _overlay_chain(g: _GraphBuilder, clip: dict, media_info: dict,
     overlay with it — positions alone are scaled by the caller.
     """
     kind = comp_mod.clip_source_kind(clip)
-    start = float(clip.get("start", 0.0))
+    # Whole frames, as the base clips: the overlay starts on the frame its
+    # time names (half-away, ``frames_for``) and lasts its whole frames.
+    start = comp_mod.frames_for(float(clip.get("start", 0.0)), fps) / fps
     speed = float(clip.get("speed", 1.0))
     tr = clip.get("transform") or {}
     scale = float(tr.get("scale", 1.0)) * canvas_scale
@@ -661,25 +947,32 @@ def _overlay_chain(g: _GraphBuilder, clip: dict, media_info: dict,
 
     if kind == "media":
         cin, cout, span = clip_span(clip, media_info)
-        dur = span / speed
+        dur = comp_mod.clip_frames(clip, media_info, fps) / fps
         slomo = clip.get("_slomo")
         if slomo:
             idx = g.media_input(slomo["src"])
             src = f"{idx}:v"
-            filters = ["setpts=PTS-STARTPTS", _head_tag(clip, media_info)]
+            filters = ["setpts=PTS-STARTPTS", _head_tag(clip, media_info),
+                       *edit.video_filters("source", clip, fps=fps)]
         else:
-            idx = g.media_input(clip["src"])
+            # An overlay with ``_seek`` (a split screen's cell) opens its
+            # own input from that second: a decoder another clip shares is
+            # read at that clip's pace, and ffmpeg 7.0 stalls on it.
+            own = clip.get("_seek") is not None
+            path, pin, pout, seek = _painted(clip, cin, cout, float(clip.get("_seek") or 0.0))
+            idx = g.media_input(path, seek=seek, own=own)
             src = f"{idx}:v"
-            filters = [f"trim=start={_f(cin)}:end={_f(cout)}"]
+            filters = [f"trim=start={_f(pin - seek)}:end={_f(pout - seek)}"]
             filters.append(f"setpts=(PTS-STARTPTS)/{_f(speed)}" if speed != 1.0
                            else "setpts=PTS-STARTPTS")
             filters.append(_head_tag(clip, media_info))
+            filters += edit.video_filters("source", clip, fps=fps)
             filters += _stab_filters(clip)
             filters += _blend_interp_filter(clip, media_info, fps, speed)
         filters.append(f"fps={_f(fps)}")
         filters += _duration_pin(clip, media_info, fps)
     elif kind == "image":
-        dur = float(clip["duration"])
+        dur = comp_mod.clip_frames(clip, media_info, fps) / fps
         idx = g.still_input(clip["image"], dur)
         src = f"{idx}:v"
         filters = [f"fps={_f(fps)}", "setpts=PTS-STARTPTS"]
@@ -689,39 +982,65 @@ def _overlay_chain(g: _GraphBuilder, clip: dict, media_info: dict,
     filters += _effect_filters(clip.get("effects"))
     if scale != 1.0:
         filters.append(f"scale=trunc(iw*{_f(scale)}/2)*2:-2:flags=lanczos")
+    def graded(src, filters, pre, creative, post, strength):
+        if strength < 1.0 and creative:
+            # Grade mix on an overlay: both branches in gbrap so the blend
+            # keeps the alpha plane; the overlay converts rgba into the 709
+            # main below.
+            base = g.chain(src, [f for f in filters + pre if f] or ["null"],
+                           g.label("ovg"))
+            wet, dry = g.label("ovw"), g.label("ovd")
+            g.chains.append(f"[{base}]split=2[{wet}][{dry}]")
+            wet = g.chain(wet, creative + ["format=gbrap"], g.label("ovw"))
+            dry = g.chain(dry, ["format=gbrap"], g.label("ovd"))
+            src = g.chain2(wet, dry,
+                           f"blend=all_mode=normal:all_opacity={_f(strength)}",
+                           g.label("ovm"))
+            return src, list(post)
+        return src, filters + pre + creative + post
+
     pre, creative, post, strength = _grade_parts(clip.get("color"), luts)
-    if strength < 1.0 and creative:
-        # Grade mix on an overlay: both branches in gbrap so the blend keeps
-        # the alpha plane; the overlay converts rgba into the 709 main below.
-        base = g.chain(src, [f for f in filters + pre if f] or ["null"],
-                       g.label("ovg"))
-        wet, dry = g.label("ovw"), g.label("ovd")
-        g.chains.append(f"[{base}]split=2[{wet}][{dry}]")
-        wet = g.chain(wet, creative + ["format=gbrap"], g.label("ovw"))
-        dry = g.chain(dry, ["format=gbrap"], g.label("ovd"))
-        src = g.chain2(wet, dry,
-                       f"blend=all_mode=normal:all_opacity={_f(strength)}",
-                       g.label("ovm"))
-        filters = list(post)
-    else:
-        filters += pre + creative + post
+    src, filters = graded(src, filters, pre + _correct_filters(clip), creative, post, strength)
+    filters += edit.video_filters("graded", clip, fps=fps)
+    if project and color_mod.is_footage(clip, media_info):
+        # The project's grade, after the clip's own and its colour keys:
+        # footage on top (a picture in picture, a keyed person) sits in the
+        # graded picture.
+        _, creative, post, strength = _grade_parts(project, luts)
+        src, filters = graded(src, filters, [], creative, post, strength)
     filters.append("format=rgba")
+    # The turn comes after the mask: a mask is in the overlay's own pixels
+    # and turns with it.
+    turn = turn_filters(kfs or [], 0, 0, "", fill=False)
     if rotate:
-        filters.append(f"rotate=a={_f(rotate)}*PI/180:c=black@0"
-                       f":ow='hypot(iw,ih)':oh=ow")
+        turn.append(f"rotate=a={_f(rotate)}*PI/180:c=black@0:ow='hypot(iw,ih)':oh=ow")
 
     mask = clip.get("mask")
     if mask:
         pre = g.label("ovp")
         g.chain(src, filters, pre)
-        midx = g.still_input(mask["image"], dur)
         mpre = g.label("mk")
-        g.chain(f"{midx}:v", [f"fps={_f(fps)}", "format=gray"], mpre)
+        if mask.get("image"):
+            midx = g.still_input(mask["image"], dur)
+            g.chain(f"{midx}:v", [f"fps={_f(fps)}", "format=gray"], mpre)
+        else:
+            # A mask video from its second ``in`` (a drawn shape's from 0),
+            # its last frame held to the clip's end.
+            drawn = clip.get("_mask")
+            if not drawn and not mask.get("video"):
+                raise comp_mod.CompositionError("a shape mask is drawn by the render: render it")
+            midx = g.media_input(drawn["src"] if drawn else mask["video"])
+            m_in = 0.0 if drawn else float(mask.get("in", 0.0))
+            g.chain(f"{midx}:v", [f"trim=start={_f(m_in)}", "setpts=PTS-STARTPTS",
+                                  f"fps={_f(fps)}", f"tpad=stop_mode=clone:stop_duration={_f(dur)}",
+                                  f"trim=end_frame={comp_mod.frames_for(dur, fps)}",
+                                  "format=gray"], mpre)
         ms, ov2 = g.label("mks"), g.label("ovr")
         g.chains.append(f"[{mpre}][{pre}]scale2ref[{ms}][{ov2}]")
         merged = g.label("ovm")
         g.chain2(ov2, ms, "alphamerge", merged)
         src, filters = merged, []
+    filters += turn
 
     post: list[str] = []
     if opacity < 1.0:
@@ -730,8 +1049,24 @@ def _overlay_chain(g: _GraphBuilder, clip: dict, media_info: dict,
         post.append(f"fade=t=in:st=0:d={_f(fade_in)}:alpha=1")
     if fade_out > 0:
         post.append(f"fade=t=out:st={_f(max(0.0, dur - fade_out))}:d={_f(fade_out)}:alpha=1")
-    # Shift into timeline time LAST so enable=/overlay see final PTS.
-    post.append(f"setpts=PTS+{_f(start)}/TB")
+    # Into the timeline's YUV at 4:4:4 with its alpha, through the 709
+    # matrix at limited range with exact chroma, so the composite blends in
+    # YUV and the picture under an overlay never goes through RGB: ffmpeg
+    # 7.1's overlay=format=auto sent the whole frame to RGB and back (1 to 2
+    # levels everywhere, and a wrong matrix took pure green's Y from 172 to
+    # 144). 4:4:4 keeps an overlay's 1 px positions, which 4:2:0 rounds to 2.
+    post += [f"scale={color_mod.OUTPUT_MATRIX_OPTS}:flags=accurate_rnd+full_chroma_int", "format=yuva444p",
+             color_mod.OUTPUT_PIN]
+    # Shift into timeline time LAST so enable=/overlay see final PTS: on the
+    # timeline's own timebase, a quarter frame early. The overlay shows the
+    # newest of its frames at or before the main frame, and a main frame out
+    # of an xfade can sit a microsecond short of k/fps (at 60 fps one frame
+    # in three): exactly on time, the overlay would show its frame before.
+    # The enable window decides the frames shown, and one held frame past the
+    # end keeps the stream's end beyond the last of them. (``start/TB`` in the
+    # overlay's 1/fps base truncated 5.9999… frames to 5.)
+    post += ["tpad=stop=1:stop_mode=clone", "settb=AVTB",
+             f"setpts=PTS+{max(0, math.floor((start - 0.25 / fps) * 1_000_000))}"]
 
     out = g.label("ov")
     g.chain(src, filters + post, out)
@@ -862,16 +1197,37 @@ def compile_render(
 
     vlabels = [] if want_v else None
     alabels = [] if want_a else None
+    # The project's grade goes on each footage clip, base track and
+    # overlays, never on the composite: graphics keep their colours.
+    project = color_mod.project_grade(proj.get("color"))
+    ramps = _ramp_groups(base_clips) if want_a else {}
+    inside = {k for first, last in ramps.items() for k in range(first + 1, last + 1)}
     for i, clip in enumerate(base_clips):
         if want_v:
             fx = _preset_fx(base_clips, base_entries, i, w, h, fps)
             vlabels.append(_base_video_chain(g, clip, media_info, w, h, fps,
-                                             bg, luts, trans_fx=fx))
-        if want_a:
-            alabels.append(_base_audio_chain(g, clip, media_info,
-                                             base_entries[i]["duration"]))
+                                             bg, luts, trans_fx=fx, project=project,
+                                             canvas_scale=canvas_scale))
+        if want_a and i in inside:
+            alabels.append(None)     # its sound is in the ramp's one chain
+        elif want_a and i in ramps:
+            last = ramps[i]
+            alabels.append(_ramp_audio_chain(
+                g, base_clips[i:last + 1], media_info,
+                [e["duration"] for e in base_entries[i:last + 1]],
+                (_hard_join(base_clips, i), _hard_join(base_clips, last + 1))))
+        elif want_a:
+            declick = (_hard_join(base_clips, i), _hard_join(base_clips, i + 1))
+            alabels.append(split_mod.audio(g, clip, media_info, base_entries[i]["duration"], fps,
+                                           declick=declick)
+                           if clip.get("split") else
+                           _base_audio_chain(g, clip, media_info,
+                                             base_entries[i]["duration"], declick=declick))
 
-    v, a = _fold_base(g, vlabels, alabels, base_entries, fps=fps)
+    kept_whole = {i: c["_join_audio"]["overlap"] for i, c in enumerate(base_clips)
+                  if (c.get("_join_audio") or {}).get("overlap")}
+    v, a = _fold_base(g, vlabels, alabels, base_entries, fps=fps, width=w, height=h,
+                      kept_whole=kept_whole)
 
     vout = ""
     if want_v:
@@ -882,33 +1238,44 @@ def compile_render(
             # status pts equal to the LAST main frame's pts, and the window
             # tail's fps re-stamp flushes only frames strictly below that
             # status — so the final timeline frame of a windowed/sliced
-            # render vanished whenever an overlay was still active at
-            # stream end (2026-08). One cloned pad frame on
+            # render would vanish whenever an overlay is still active at
+            # stream end. One cloned pad frame on
             # the MAIN branch moves the status pts one frame past the end;
             # the window trim (end=t1, exclusive) never emits the clone.
             v = g.chain(v, ["tpad=stop=1:stop_mode=clone"], g.label("vpad"))
+        if has_overlays:
+            # The composite blends at 4:4:4: the chroma doubled up here and
+            # averaged back down in the tail is the picture exactly (measured
+            # on ffmpeg 7.0 and 7.1), where another pair of scalers is not.
+            v = g.chain(v, ["scale=flags=neighbor", "format=yuv444p"], g.label("v444"))
         # Overlays composite in track order, then clip order (z-order).
         for track in comp.get("tracks", []):
             if track.get("kind") != "overlay":
                 continue
             for clip in track.get("clips", []):
+                if clip.get("split"):
+                    v = split_mod.over(g, v, clip, media_info, w, h, fps, luts, canvas_scale,
+                                       project=project)
+                    continue
                 ov, start, end, x_opt, y_opt = _overlay_chain(
-                    g, clip, media_info, fps, luts, canvas_scale)
+                    g, clip, media_info, fps, luts, canvas_scale, project=project)
                 v = g.chain2(
                     v, ov,
-                    f"overlay={x_opt}:{y_opt}"
-                    f":enable='between(t,{_f(start)},{_f(end)})'"
-                    f":eof_action=pass:format=auto",
+                    f"overlay={x_opt}:{y_opt}:{overlay_window(start, end, fps)}"
+                    f":eof_action=pass:format=yuv444",
                     g.label("vc"))
 
-        # Global grade, finishing, letterbox, captions, final pixel format,
-        # then the timeline's colour pin for the encoder. Captions go AFTER
-        # the letterbox so they can sit on the bars.
+        # Finishing, letterbox, captions, final pixel format, then the
+        # timeline's colour pin for the encoder. Captions go AFTER the
+        # letterbox so they can sit on the bars. The project's grade is not
+        # here: it went on each footage clip above.
         tail: list[str] = []
         tail += _finish_filters(proj)
         tail += _letterbox_filters(proj, w, h)
         if captions_ass:
             tail.append(captions_mod.ass_filter(captions_ass, captions_fontsdir))
+        if has_overlays:
+            tail.append("scale=flags=area")
         tail += ["format=yuv420p", color_mod.OUTPUT_PIN]
         if time_range:
             # In whole frames, half-open: the composited stream starts at the
@@ -919,21 +1286,20 @@ def compile_render(
             tail.append("setpts=PTS-STARTPTS")
             # trim clears the CFR rate metadata; without a re-pin the CLI
             # falls back to 25 fps at the sink and silently resamples the
-            # slice (dropped frames, drifted duration — broke the windowed
+            # slice (dropped frames, drifted duration — which breaks the windowed
             # render's frame-exact concat). The kept frames already sit on
             # the fps grid from 0, so this re-stamps without dup/drop.
             tail.append(f"fps={_f(fps)}")
         vout = g.label("vout")
-        _graded_chain(g, v, [], proj.get("color"), luts, tail, vout)
+        g.chain(v, tail, vout)
 
-    # Audio tracks + ducking + mix.
+    # Audio tracks + ducking + mix. A muted clip plays nothing, as a muted
+    # base clip does, so it keys no duck either.
+    heard = [clip for track in comp.get("tracks", []) if track.get("kind") == "audio"
+             for clip in track.get("clips", []) if not clip.get("mute")]
     track_labels: list[tuple[str, dict | None]] = []
     if want_a:
-        for track in comp.get("tracks", []):
-            if track.get("kind") != "audio":
-                continue
-            for clip in track.get("clips", []):
-                track_labels.append(_audio_track_chain(g, clip, media_info))
+        track_labels = [_audio_track_chain(g, clip, media_info) for clip in heard]
 
     aout = ""
     loudnorm_cfg = None
@@ -949,8 +1315,10 @@ def compile_render(
         g.chains.append(f"[{a}]asplit=2[{mix_leg}][{base_key}]")
         a = mix_leg
         key_srcs = [base_key]
+        # An edit sound (add_sound_design's "sfx" clips) never dips the music.
+        sounds = [c.get("sfx") for c in heard]
         for i, (label, opts) in enumerate(track_labels):
-            if opts:
+            if opts or sounds[i]:
                 continue
             clip_mix, clip_key = g.label("at"), g.label("sc")
             g.chains.append(f"[{label}]asplit=2[{clip_mix}][{clip_key}]")
@@ -1005,9 +1373,9 @@ def compile_render(
             loudnorm_cfg = audiofx_mod.loudnorm_config(ln)
             # The renderer measures pass 1 and substitutes the mode's pass-2
             # chain (audiofx.loudnorm_pass2), which ends at 48 kHz: loudnorm
-            # runs (and emits) 192 kHz even in linear mode, and the AAC
-            # encoder then settles on 96 kHz — finals shipped that way until
-            # 0.4.2; previews, which skip loudnorm, were 48 kHz all along.
+            # runs (and emits) 192 kHz even in linear mode, and left at that
+            # the AAC encoder settles on 96 kHz. Previews skip loudnorm and
+            # are 48 kHz as they are.
             atail.append("__LOUDNORM__")
 
         if time_range:
@@ -1017,7 +1385,9 @@ def compile_render(
         aout = g.label("aout")
         g.chain(a, atail or ["anull"], aout)
 
-    encode = (
+    # ffmpeg copies the first input's tags to the output: a film that opens
+    # on a clip the tool made (color.MADE_COMMENT) is footage, not made.
+    encode = (["-metadata", "comment="] if streams != "a" else []) + (
         ["-c:v", "libx264", "-preset", "slow", "-crf", str(crf or 18),
          "-profile:v", "high", "-threads", str(threads),
          "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]

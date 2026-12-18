@@ -50,8 +50,8 @@ def test_group_words_splits_on_gap_and_punctuation():
 
 
 def test_group_words_splits_on_phrase_pause():
-    # A ~0.6s pause is a spoken phrase break — the old 0.8s threshold glued
-    # "…cove" + "Crystal…" into one cue (social-cut rehearsal).
+    # A ~0.6s pause is a spoken phrase break: a 0.8s threshold glues
+    # "…cove" + "Crystal…" into one cue.
     words = [
         {"word": "perfect", "start": 0.0, "end": 0.4},
         {"word": "cove", "start": 0.4, "end": 0.8},
@@ -84,6 +84,43 @@ def test_word_pop_one_event_per_word_no_overlap(tmp_path):
     assert len(dialogues) == len(WORDS)
     assert "\\t(0,90," in dialogues[0]          # pop-in transform
     assert "MEET" in dialogues[0]               # uppercase default
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("στιγμή", "ΣΤΙΓΜΗ"),
+    ("Ελλάδα 2026", "ΕΛΛΑΔΑ 2026"),
+    ("τσάι", "ΤΣΑΪ"),             # the accent kept the pair apart
+    ("ρολόι", "ΡΟΛΟΪ"),
+    ("άυλος", "ΑΫΛΟΣ"),
+    ("και", "ΚΑΙ"),               # a real pair stays a pair
+    ("προϊόν", "ΠΡΟΪΟΝ"),         # a diaeresis stays
+    ("ἄνθρωπος", "ΑΝΘΡΩΠΟΣ"),     # polytonic marks go too
+    ("στιγμη\u0301", "ΣΤΙΓΜΗ"),   # decomposed input
+    ("τσα\u0301ι", "ΤΣΑΪ"),      # decomposed, the pair still split
+    ("Café crème", "CAFÉ CRÈME"),  # other scripts keep their marks
+])
+def test_greek_capitals_drop_their_accents(text, expected):
+    assert caps.upper_text(text) == expected
+
+
+@pytest.mark.parametrize("preset", sorted(caps.PRESETS))
+def test_greek_captions_in_capitals_carry_no_accents(tmp_path, preset):
+    words = [{"word": "Αυτή", "start": 0.1, "end": 0.5},
+             {"word": "είναι", "start": 0.5, "end": 0.9},
+             {"word": "στιγμή.", "start": 0.9, "end": 1.4}]
+    ass = caps.build_ass(_transcript_file(tmp_path, words), 1080, 1920, preset=preset,
+                         uppercase=True)
+    text = " ".join(ln.split(",,", 1)[-1] for ln in ass.splitlines()
+                    if ln.startswith("Dialogue:"))
+    assert "ΣΤΙΓΜΗ" in text and "ΑΥΤΗ" in text and "ΕΙΝΑΙ" in text
+    assert not any(ch in text for ch in "ΆΈΉΊΌΎΏ")
+
+
+def test_greek_subtitles_in_capitals_carry_no_accents(tmp_path):
+    srt = tmp_path / "subs.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,500\nΤο τσάι είναι έτοιμο\n", encoding="utf-8")
+    ass = caps.build_ass(str(srt), 1920, 1080, preset="clean", uppercase=True)
+    assert "ΤΟ ΤΣΑΪ ΕΙΝΑΙ ΕΤΟΙΜΟ" in ass
 
 
 def test_clean_preset_plain_sentence_cues(tmp_path):
@@ -143,7 +180,7 @@ def test_font_size_scales_with_playres(tmp_path):
     large = caps.build_ass(_transcript_file(tmp_path), 1080, 1920, preset="karaoke")
     def size_of(a):
         return int(a.split("Style: Cap,Inter,")[1].split(",")[0])
-    assert size_of(large) == 2 * size_of(small)
+    assert abs(size_of(large) - 2 * size_of(small)) <= 1
 
 
 def test_font_family_bold_italic_land_in_the_style_line(tmp_path):
@@ -182,3 +219,92 @@ def test_font_file_family_reads_the_declared_name(tmp_path):
 def test_installed_font_families_is_lowercased_or_none():
     fams = caps.installed_font_families()
     assert fams is None or all(f == f.lower() for f in fams)
+
+
+# --- size and place, as libass draws them -----------------------------------------------
+#
+# Professionals' captions and subtitles keep their capitals at 0.028 to 0.030
+# of the frame's height; a tall frame's line stands above the bottom band the
+# apps cover with their own buttons and text.
+
+
+def _drawn(tmp_path, words, preset, size, at, position="lower_third"):
+    """The rows of white letters libass draws at ``at`` seconds: a list of
+    (top, bottom) runs, and the frame's height."""
+    import os
+    import subprocess
+    w, h = size
+    src = tmp_path / f"{preset}-{w}.transcript.json"
+    src.write_text(json.dumps({"text": "", "words": words}))
+    ass = tmp_path / f"{preset}-{w}.ass"
+    ass.write_text(caps.build_ass(str(src), w, h, preset=preset, position=position), encoding="utf-8")
+    raw = subprocess.run([os.environ["FFMPEG_PATH"], "-v", "error", "-f", "lavfi", "-i", f"color=0x808080:s={w}x{h}:d=8",
+                          "-vf", caps.ass_filter(str(ass)), "-ss", f"{at}", "-frames:v", "1", "-pix_fmt", "gray",
+                          "-f", "rawvideo", "-"], check=True, timeout=60, capture_output=True).stdout
+    runs, start = [], None
+    for y in range(h + 1):
+        lit = y < h and any(v > 170 for v in raw[y * w:(y + 1) * w])
+        if lit and start is None:
+            start = y
+        if not lit and start is not None:
+            runs.append((start, y))
+            start = None
+    return runs, h
+
+
+def _spoken(text, gap=0.2):
+    """Words said one after the other with no pause between them."""
+    return [{"word": t, "start": round(0.1 + gap * i, 2), "end": round(0.1 + gap * (i + 1), 2)}
+            for i, t in enumerate(text.split())]
+
+
+@pytest.mark.parametrize(("preset", "cap"), [("karaoke", 0.029), ("clean", 0.029), ("minimal", 0.026),
+                                             ("word-pop", 0.032)])
+def test_captions_draw_capitals_near_three_percent_of_the_height(tmp_path, preset, cap):
+    for size in ((1920, 1080), (1080, 1920)):
+        runs, h = _drawn(tmp_path, _spoken("HHH"), preset, size, 0.2)
+        assert len(runs) == 1 and abs((runs[0][1] - runs[0][0]) / h - cap) <= 0.0015, (preset, size, runs)
+
+
+def test_a_tall_frames_line_stands_above_the_apps_band_and_a_wide_ones_at_the_bottom(tmp_path):
+    words = _spoken("Professionals measured captions everywhere between these numbers")
+    for preset in ("karaoke", "clean", "minimal"):
+        runs, h = _drawn(tmp_path, words, preset, (1080, 1920), 0.5)
+        middle = (runs[0][0] + runs[-1][1]) / 2 / h
+        assert 0.68 <= middle <= 0.75 and runs[-1][1] / h <= 0.76, (preset, runs)
+        # Four words a cue at most, on two lines at most.
+        assert len(runs) <= 2, (preset, runs)
+        runs, h = _drawn(tmp_path, words, preset, (1920, 1080), 0.5)
+        assert len(runs) == 1 and 0.83 <= (runs[0][0] + runs[0][1]) / 2 / h <= 0.87, (preset, runs)
+    # The top stays where it was, in both frames.
+    runs, h = _drawn(tmp_path, words, "clean", (1080, 1920), 0.5, position="top")
+    assert runs[0][0] / h <= 0.16, runs
+
+
+def test_a_tall_frames_cue_holds_four_words_unless_the_call_says(tmp_path):
+    src = tmp_path / "w.transcript.json"
+    src.write_text(json.dumps({"text": "", "words": _spoken("one two three four five six seven eight")}))
+    def cues(w, h, **kw):
+        return [line for line in caps.build_ass(str(src), w, h, preset="clean", **kw).splitlines()
+                if line.startswith("Dialogue")]
+    assert len(cues(1080, 1920)) == 2 and len(cues(1920, 1080)) == 2
+    assert [c.rsplit(",", 1)[1] for c in cues(1080, 1920)] == ["one two three four", "five six seven eight"]
+    assert cues(1920, 1080)[0].rsplit(",", 1)[1] == "one two three four five six seven"
+    assert len(cues(1080, 1920, max_words_per_cue=8)) == 1
+
+
+def test_a_cue_ends_before_the_next_begins_so_libass_never_stacks_them(tmp_path):
+    """Two cues on screen at once are stacked by libass, and the later one
+    keeps its raised place to its end."""
+    words = _spoken("one two three four five six")
+    for preset in ("karaoke", "clean"):
+        src = tmp_path / f"{preset}.transcript.json"
+        src.write_text(json.dumps({"text": "", "words": words}))
+        lines = [line.split(",") for line in caps.build_ass(str(src), 1920, 1080, preset=preset,
+                                                                max_words_per_cue=3).splitlines()
+                 if line.startswith("Dialogue")]
+        assert len(lines) == 2 and lines[0][2] <= lines[1][1], (preset, lines)
+        # The later cue stands where the first stood, not a line above it.
+        first, _ = _drawn(tmp_path, words, preset, (1920, 1080), 0.3)
+        second, _ = _drawn(tmp_path, words, preset, (1920, 1080), 0.95)
+        assert abs(first[-1][1] - second[-1][1]) <= 3, (preset, first, second)

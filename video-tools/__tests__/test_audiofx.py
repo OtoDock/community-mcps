@@ -147,7 +147,7 @@ def test_loudnorm_config_defaults_and_mode():
 
 def test_loudnorm_predict_replicates_ffmpeg_rule():
     cfg = audiofx.loudnorm_config(True)
-    # The real Day-2 pass 1: +0.77 dB of gain would put −1.45 dBTP at −0.68.
+    # +0.77 dB of gain would put −1.45 dBTP at −0.68.
     pred = audiofx.loudnorm_predict(cfg, _MEAS_DYNAMIC)
     assert pred["normalization_type"] == "dynamic"
     assert "true peak" in pred["reason"]

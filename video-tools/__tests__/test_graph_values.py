@@ -39,7 +39,7 @@ def test_a_short_hex_is_written_in_full():
 
 
 def test_a_number_is_written_with_fixed_decimals_to_the_microsecond():
-    """A cut at 1234.5678 s stays there (six significant digits made it
+    """A cut at 1234.5678 s stays there (six significant digits would make it
     1234.57, a third of a frame off), and no number is ever written in
     exponent form."""
     from fftools import _f

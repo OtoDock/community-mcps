@@ -28,8 +28,8 @@ afftdn by 25 ms at any rate. alimiter's 5 ms lookahead is cancelled by its
 own `latency=1`. Every chain that contains a delaying stage is built
 latency-neutral: pinned to 48 kHz, padded by the delay BEFORE the stages
 and trimmed by the same amount after them, so the output lines up
-sample-exact with the input and keeps its length (the whole voice enhance
-chain ran 15 ms late until 0.4.3 — a sync bug for every unaligned VO).
+sample-exact with the input and keeps its length (uncompensated, the whole
+voice enhance chain runs 15 ms late).
 """
 
 import json
@@ -68,8 +68,8 @@ _COMPRESS_DEFAULTS = {"threshold_db": -18.0, "ratio": 3.0, "attack": 20.0,
 
 # Leveller defaults: dynaudnorm in RMS-target mode — 200 ms frames over a
 # 4.2 s Gaussian window (g=21), up to 28 dB of gain, −6 dBFS RMS target.
-# Validated by ear on a real interview VO with a 12 dB phrase swing (a
-# compressor barely narrowed it; speechnorm widened it).
+# Made for speech whose phrases swing in level: on a 12 dB swing a
+# compressor barely narrows it, and speechnorm widens it.
 _LEVEL_DEFAULTS = {"window": 4.2, "max_gain_db": 28.0, "target_db": -6.0}
 _LEVEL_FRAME_MS = 200
 
@@ -212,6 +212,13 @@ def limiter_filter(ceiling_db: float) -> str:
     """Sample-peak safety at a ceiling; `latency=1` cancels the lookahead
     delay (5 ms uncompensated — measured)."""
     return f"alimiter=limit={_lin(ceiling_db)}:level=disabled:latency=1"
+
+
+def peak_cut(ceiling_db: float, cut_db: float) -> str:
+    """The peaks held ``cut_db`` under the ceiling, oversampled so the
+    limiter sees inter-sample peaks, back at CHAIN_RATE."""
+    return (f"aresample=192000,alimiter=limit={_lin(ceiling_db - cut_db)}:attack=5:release=50"
+            f":level=disabled:latency=1,aresample={CHAIN_RATE}")
 
 
 def master_chain(master: dict | None) -> list[str]:

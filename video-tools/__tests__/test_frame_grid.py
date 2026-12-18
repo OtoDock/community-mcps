@@ -1,4 +1,4 @@
-"""Frame-grid regression suite (the 2026-08 windowed-render bug).
+"""The frame grid: a windowed render and a single graph count the same frames.
 
 The windowed renderer substitutes out-of-window clips with background fills;
 an unpinned `color=…:d=X` source emits ceil(X·fps) frames while the media
@@ -8,8 +8,8 @@ drifting every window head onto bare background. These tests lock down:
 quantization, (c) end-to-end: a windowed render of an off-grid composition
 (speeded clip, exact-half duration, spanning alpha overlay) is
 frame-count-identical and visually identical at window heads to the
-single-graph render. The existing smoke tests never caught this because
-every duration there sat exactly on the frame grid.
+single-graph render. The smoke tests cannot show this: every duration
+there sits exactly on the frame grid.
 """
 
 import asyncio
@@ -34,7 +34,7 @@ def _run(coro):
 
 
 def test_frames_for_half_away_rounding():
-    # Duration values from the production render that exposed the bug (fps 30).
+    # Durations off the frame grid at 30 fps.
     assert comp_mod.frames_for(2.81, 30) == 84    # 84.3 → 84
     assert comp_mod.frames_for(3.27, 30) == 98    # 98.1 → 98
     assert comp_mod.frames_for(3.77, 30) == 113   # 113.1 → 113
@@ -60,7 +60,7 @@ def test_compute_timeline_quantizes_to_frame_grid():
     frames = [round(e["duration"] * 30) for e in tl["base"]]
     assert frames == [84, 98, 113]
     # Entries store 6-decimal-rounded seconds, so "on the grid" means within
-    # ~3e-5 frames — far below the half-frame the pre-fix drift produced;
+    # ~3e-5 frames, far below half a frame;
     # exact frame COUNTS are guaranteed by the fill pin, not entry floats.
     for e in tl["base"]:
         for key in ("start", "end", "duration"):
@@ -173,7 +173,7 @@ def test_windowed_render_matches_single_on_offgrid_durations(
     assert n_seg == expected, n_seg
     assert abs(seg["duration"] - single["duration"]) < 0.05
 
-    # The bug signature: window heads opened on bare-background frames.
+    # A window head that drifts opens on bare-background frames.
     # Compare the first frames after every quantized cut against the
     # single-graph render — testsrc2 content is busy, background is flat,
     # so a drifted fill frame diverges by far more than encode noise.

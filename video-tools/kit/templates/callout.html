@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#stage{position:absolute;inset:0}
+</style>
+<script src="/__kit__/vt-motion.js"></script>
+<script src="/__kit__/templates/common.js"></script>
+<script src="/__kit__/templates/step-label.js"></script>
+<script src="/__kit__/templates/callout.js"></script>
+</head><body><div id="stage"></div><script>
+// The callout, over footage (its look is callout.js): from `at`, a ring opens
+// around the target, a line is drawn out of it to the badge, and the badge
+// with its text comes out of a blur. A soft pulse keeps the ring alive while
+// the text holds; it all leaves on the clip's last frames when the text has
+// been held long enough.
+(() => {
+  'use strict';
+  const P = window.vtParams;
+  const T = vtTemplate;
+  const { seg, ease, clamp, lerp } = vtMotion;
+  const f = T.frame(3);
+  T.backdrop(false, { shade: false });
+  const stage = document.getElementById('stage');
+  const badge = vtCallout.badge({ title: P.text, subtitle: P.subtitle, size: 0.046 }, f.w, f.h);
+  const marks = vtCallout.marks(stage, badge.style, f.w, f.h);
+  const halo = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  halo.setAttribute('fill', 'none');
+  halo.setAttribute('stroke', badge.style.accent);
+  halo.setAttribute('stroke-width', marks.stroke);
+  marks.element.prepend(halo);
+  const box = badge.element;
+  stage.appendChild(box);
+  let draw = () => {};
+  window.vtRender = (t) => draw(t);
+  vt.ready(document.fonts.ready);
+  vt.ready(async () => {
+    await T.fonts(`${P.text} ${P.subtitle || ''}`);
+    draw = build();
+  });
+
+  function build() {
+    const safe = T.safe('title', 0.012 * f.short);
+    const size = badge.titlePx;
+    // A word is made smaller to fit before it is cut in two.
+    box.style.overflowWrap = 'normal';
+    const width = (f.portrait ? 0.7 : 0.4) * f.w;
+    const px = T.fitText(badge.title, { size, min: size * 0.72, width, lines: 2, lineHeight: 1.15, shrink: true });
+    if (badge.subtitle) {
+      T.fitText(badge.subtitle, { size: px * 0.74, min: px * 0.6, width, lines: 2, lineHeight: 1.25, shrink: true });
+    }
+    const bw = box.offsetWidth;
+    const bh = box.offsetHeight;
+
+    // The badge sits on its point, inside the title-safe area.
+    const target = { x: P.target.x * f.w, y: P.target.y * f.h };
+    const left = clamp(P.box.x * f.w - bw / 2, safe.left, safe.left + safe.width - bw);
+    const top = clamp(P.box.y * f.h - bh / 2, safe.top, safe.top + safe.height - bh);
+    const { side, reach } = marks.set(target, { left, top, width: bw, height: bh });
+    box.style.transformOrigin = side > 0 ? '0% 50%' : '100% 50%';
+    halo.setAttribute('cx', target.x);
+    halo.setAttribute('cy', target.y);
+
+    const a = P.at || 0;
+    const boxAt = a + (reach ? 0.5 : 0.25);
+    const exitLen = 0.18;
+    const exitAt = T.exitAt(boxAt + 0.3, `${P.text} ${P.subtitle || ''}`, exitLen, f);
+    const pulseFrom = boxAt + 0.3;
+
+    return (t) => {
+      const out = exitAt === null ? 0 : seg(t, exitAt, exitLen, ease.exit);
+      marks.show({
+        opacity: t >= a ? 1 - out : 0, ring: seg(t, a, 0.4, ease.overshoot(1.4)),
+        line: reach ? seg(t, a + 0.2, 0.34, ease.move) : 0,
+      });
+      // One soft pulse a cycle out of the ring while the callout holds.
+      const since = t - pulseFrom;
+      const phase = since > 0 ? (since % 1.6) / 1.6 : 0;
+      halo.setAttribute('r', marks.ringR * (1 + 1.1 * ease.arrive(phase)));
+      halo.style.opacity = String(since > 0 ? 0.5 * (1 - phase) * seg(since, 0, 0.2) : 0);
+
+      const come = seg(t, boxAt, 0.32, ease.arrive);
+      T.pose(box, {
+        scale: lerp(0.94, 1, come) * (1 - 0.04 * out), opacity: Math.min(come, 1 - out), blur: (1 - come) * px * 0.3,
+      });
+      box.style.transform = `translate(${left}px, ${top}px) ${box.style.transform}`;
+    };
+  }
+})();
+</script></body></html>

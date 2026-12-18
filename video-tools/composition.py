@@ -33,6 +33,7 @@ from pathlib import Path
 
 import captions as captions_mod
 import color as color_mod
+import fonts as fonts_mod
 import edit
 import slowmo as slowmo_mod
 import speedramp as speedramp_mod
@@ -70,6 +71,21 @@ PRESET_TRANSITIONS = ("whip_pan", "zoom_punch", "flash_cut", "glitch",
 # Overlapping wow presets: xfade core (normal overlap semantics) + edge fx.
 XFADE_PRESET_TRANSITIONS = ("whip_left", "whip_right", "luma_wipe", "defocus")
 
+# A transition's length when it names none: a whip or a cut preset's styling
+# 0.3 s, any other overlap 0.5 s.
+SHORT_TRANSITIONS = PRESET_TRANSITIONS + ("whip_left", "whip_right")
+
+
+def default_seconds(ttype) -> float:
+    return 0.3 if ttype in SHORT_TRANSITIONS else 0.5
+
+
+def transition_seconds(trans: dict) -> float:
+    """The length a transition asks for, or its type's default."""
+    d = trans.get("duration")
+    return default_seconds(trans.get("type", "fade")) if d is None else float(d)
+
+
 CAPTION_POSITIONS = ("lower_third", "center", "top")
 CAPTION_KEYS = ("source", "preset", "position", "font_size", "highlight_color",
                 "uppercase", "max_words_per_cue", "offset", "font", "font_file",
@@ -80,7 +96,7 @@ FIT_MODES = ("cover", "contain")
 _CLIP_KEYS = {
     "src", "image", "fill", "in", "out", "start", "duration", "speed",
     "speed_ramp", "fit", "color", "transition_in", "volume_db",
-    "mute", "gain_db", "fade_in", "fade_out", "duck", "effects", "mask",
+    "mute", "gain_db", "fade_in", "fade_out", "duck", "effects",
     "label", "stabilize", "interpolate", "audio", "vignette", "grain",
     "sharpen", "motion_blur", "audio_fade_in", "audio_fade_out",
     "gain_keyframes",
@@ -179,10 +195,11 @@ def new_composition(project: dict | None = None) -> dict:
 def clip_source_kind(clip: dict) -> str:
     """'media' | 'image' | 'fill' — exactly one source field must be set.
 
-    ('fill' is a solid-color clip: {"fill": "#0a0a12", "duration": 2}.
-    The 'color' key is the GRADE, valid on any clip kind.)
+    ('fill' is a solid-color clip: {"fill": "#0a0a12", "duration": 2}, and
+    a split screen (edit.split) is timed as one. The 'color' key is the
+    GRADE, valid on any clip kind.)
     """
-    present = [k for k in ("src", "image", "fill") if clip.get(k)]
+    present = [k for k in ("src", "image", "fill", "split") if clip.get(k)]
     if len(present) != 1:
         raise CompositionError(
             f"clip must have exactly one of src/image/fill (got {present or 'none'}) — "
@@ -190,7 +207,7 @@ def clip_source_kind(clip: dict) -> str:
             '{"image": "/workspace/photo.jpg", "duration": 3} for a still, '
             '{"fill": "#0a0a12", "duration": 2} for a solid'
         )
-    return {"src": "media", "image": "image", "fill": "fill"}[present[0]]
+    return {"src": "media", "image": "image", "fill": "fill", "split": "fill"}[present[0]]
 
 
 def clip_duration(clip: dict, media_info: dict | None = None) -> float:
@@ -237,11 +254,21 @@ def base_track(comp: dict) -> dict:
 
 def frames_for(dur: float, fps: float) -> int:
     """Frame count ffmpeg's CFR pipeline produces for a duration: half-AWAY
-    rounding (112.5 → 113 at fps=30), matching the tpad/trim=end/fps= media
-    pin. Python's round() is banker's (112.5 → 112) — never use it for frame
-    math, and never let a duration reach ffmpeg unpinned: color sources emit
-    ceil(d·fps), one frame MORE than media for frac(d·fps) ∈ (0, 0.5)."""
-    return int(math.floor(dur * fps + 0.5))
+    rounding (112.5 → 113 at fps=30). Python's round() is banker's (112.5 →
+    112) — never use it for frame math, and never let a duration reach ffmpeg
+    unpinned: color sources emit ceil(d·fps), one frame MORE than media for
+    frac(d·fps) ∈ (0, 0.5). The product is rounded to a millionth first: a
+    clip from 0.6 to 2.15 s is 1.5499999999999998 s in floating point, and
+    46.4999… frames must count as the 46.5 they are (47), as ffmpeg reads the
+    duration written as text."""
+    return int(math.floor(round(dur * fps, 6) + 0.5))
+
+
+def clip_frames(clip: dict, media_info: dict | None, fps: float) -> int:
+    """A base or overlay clip's length in whole frames: the one rule the
+    timeline, the picture's pin and the sound's length all use, so they
+    agree at every join. A clip shorter than half a frame keeps one."""
+    return max(1, frames_for(clip_duration(clip, media_info), fps))
 
 
 def compute_timeline(comp: dict, media_info: dict | None = None) -> dict:
@@ -262,13 +289,12 @@ def compute_timeline(comp: dict, media_info: dict | None = None) -> dict:
         # frame pts by construction. Media frame counts are unchanged (the
         # per-clip pin reads the clip, not this entry); a sub-half-frame
         # clip clamps to one frame rather than vanishing.
-        d = clip_duration(clip, media_info)
-        d = max(1, frames_for(d, fps)) / fps
+        d = clip_frames(clip, media_info, fps) / fps
         trans = clip.get("transition_in") or None
         tdur = 0.0
         if (trans and i > 0
                 and trans.get("type", "cut") not in ("cut",) + PRESET_TRANSITIONS):
-            tdur = frames_for(float(trans.get("duration", 0.5)), fps) / fps
+            tdur = frames_for(transition_seconds(trans), fps) / fps
         start = cursor - tdur
         placed.append({
             "index": i,
@@ -315,6 +341,12 @@ def _validate_color_field(spec, where: str, issues: list, exists=None, *,
                 _issue(issues, "error", where,
                        f"LUT file not found: {ref} (or use a built-in look: "
                        f"{', '.join(sorted(color_mod.BUILTIN_LOOKS))})")
+    if kind is not None and skind == "fill" and spec.get("correct") not in (None, False, 0):
+        _issue(issues, "warning", where,
+               "color.correct corrects video clips and photos: a fill is shown as it is")
+    if kind is None and "footage" in spec:
+        _issue(issues, "error", where,
+               "color.footage says whether the project's grade reaches one clip: set it on the clip")
     technical = [k for k in ("input", "convert") if spec.get(k) is not None]
     if technical:
         names = " / ".join(f"color.{k}" for k in technical)
@@ -594,6 +626,17 @@ def _validate_clip(clip: dict, kind: str, where: str, issues: list,
             if cout is not None and dur and float(cout) > dur + 0.05:
                 _issue(issues, "error", where,
                        f"out={cout} exceeds source duration {dur:.2f}s")
+            picture = mi.get("video_start")
+            if (kind in ("video", "overlay") and picture and _num(clip.get("in", 0.0), 0, 86400)
+                    and float(clip.get("in", 0.0)) < picture - 1.0 / float(mi.get("fps") or 30)):
+                # The file's picture starts after its sound (a cut copied
+                # without re-encoding): before it there is no picture, and a
+                # clip from there would come out short or out of step.
+                name = str(clip["src"]).rsplit("/", 1)[-1]
+                _issue(issues, "error", where,
+                       f"the picture of {name} starts {picture:.2f} s into the file, after its "
+                       f"sound: a clip from {float(clip.get('in', 0.0)):g} s has no picture there. "
+                       f"Set 'in' to {math.ceil(picture * 100) / 100:g} or later")
         cin, cout = clip.get("in", 0.0), clip.get("out")
         if not _num(cin, 0, 86400):
             _issue(issues, "error", where, "'in' must be ≥ 0 seconds")
@@ -705,17 +748,6 @@ def _validate_clip(clip: dict, kind: str, where: str, issues: list,
                 elif eff.get("channel", "green") not in ("green", "blue"):
                     _issue(issues, "error", ew, "despill channel must be green or blue")
 
-    mask = clip.get("mask")
-    if mask is not None:
-        if kind != "overlay":
-            _issue(issues, "error", where, "mask applies to overlay clips only")
-        elif not isinstance(mask, dict) or not mask.get("image"):
-            _issue(issues, "error", where,
-                   "mask must be {\"image\": path} — a grayscale image "
-                   "(white = visible, black = hidden)")
-        elif exists is not None and not exists(mask["image"]):
-            _issue(issues, "error", where, f"mask image not found: {mask['image']}")
-
     for validate_keys in edit.CLIP_VALIDATORS:
         validate_keys(clip, kind, where, issues, exists=exists, media_info=media_info,
                       project=project)
@@ -748,8 +780,10 @@ def _validate_clip(clip: dict, kind: str, where: str, issues: list,
         where_g = where + ".gain_keyframes"
         if kind == "overlay":
             _issue(issues, "error", where_g, "overlays carry no audio")
-        elif skind != "media":
-            _issue(issues, "error", where_g, "gain automation needs a media 'src' clip")
+        elif skind != "media" and not isinstance(clip.get("split"), dict):
+            # A split's keys and audio chain move its chosen cell's sound
+            # (edit.split.audio).
+            _issue(issues, "error", where_g, "gain automation needs a media 'src' clip or a split")
         elif not isinstance(kfs, list) or not kfs:
             _issue(issues, "error", where_g,
                    'must be a list — e.g. [{"t": 0, "gain_db": -6}, '
@@ -809,9 +843,9 @@ def _validate_clip(clip: dict, kind: str, where: str, issues: list,
             _issue(issues, "error", where_a,
                    "the audio chain applies to base/audio clips — overlays "
                    "are video-only")
-        elif skind != "media":
+        elif skind != "media" and not isinstance(clip.get("split"), dict):
             _issue(issues, "error", where_a,
-                   "the audio chain needs a media 'src' clip")
+                   "the audio chain needs a media 'src' clip or a split")
         elif not isinstance(afx, dict):
             _issue(issues, "error", where_a,
                    'audio must be an object — e.g. {"denoise": true, '
@@ -858,7 +892,7 @@ def _validate_clip(clip: dict, kind: str, where: str, issues: list,
                        f"unknown transition '{ttype}' — valid: cut, wow "
                        f"presets ({', '.join(PRESET_TRANSITIONS + XFADE_PRESET_TRANSITIONS)}), "
                        "or xfade: " + ", ".join(sorted(XFADE_TRANSITIONS)))
-            tdur = trans.get("duration", 0.5)
+            tdur = trans.get("duration", default_seconds(ttype))
             if ttype in PRESET_TRANSITIONS:
                 if not _num(tdur, 0.05, 2.5):
                     _issue(issues, "error", where,
@@ -895,14 +929,16 @@ def _validate_caption_font(caps: dict, issues: list, exists=None) -> None:
         elif exists is not None and not exists(font_file):
             _issue(issues, "error", "captions", f"font file not found: {font_file}")
         return
-    if font:
+    # A family fetched by name, or one whose fetch failed, was said where
+    # the call resolved it (``renderer.prepare``).
+    if font and "_font_files" not in caps and fonts_mod.weighted(font) is None:
         installed = captions_mod.installed_font_families()
         if installed is not None and font.strip().lower() not in installed:
             _issue(issues, "warning", "captions",
-                   f"font '{font}' is not installed in the render image — "
+                   f"the tool has no font '{font}' (in its library, the render image or Google Fonts) — "
                    "libass will substitute another face; pass font_file "
-                   "(a .ttf/.otf in the workspace) or pick one of "
-                   f"{captions_mod.SHIPPED_FONTS}")
+                   "(a .ttf/.otf in the workspace) or pick one of the library: "
+                   f"{fonts_mod.library_line()}")
 
 
 def validate(comp: dict, exists=None, media_info: dict | None = None) -> list[dict]:
@@ -1024,14 +1060,15 @@ def validate(comp: dict, exists=None, media_info: dict | None = None) -> list[di
                 trans = entry["transition"]
                 if not trans:
                     continue
-                tdur = float(trans.get("duration", 0.5))
+                tdur = transition_seconds(trans)
                 room = min(_edge_room(i - 1, "tail"), _edge_room(i, "head"))
                 if tdur >= room:
                     _issue(issues, "error", f"tracks[video].clips[{i}]",
                            f"transition duration {tdur}s must be shorter than "
                            f"both neighbors (shortest offers {room:.2f}s"
-                           + ("; for a ramped clip that is its edge segment, "
-                              "a sixth of its source span or less)"
+                           + ("; for a ramped clip that is its edge segment: a "
+                              "sixth of a from/to ramp, or the first or last "
+                              "stretch of a ramp of points)"
                               if room != min(base[i - 1]["duration"],
                                              entry["duration"]) else ")"))
             # Preset transitions carry no overlap (not in entry["transition"])
@@ -1039,14 +1076,15 @@ def validate(comp: dict, exists=None, media_info: dict | None = None) -> list[di
             for i, clip in enumerate(clips_v):
                 tr = clip.get("transition_in") or {}
                 if i > 0 and tr.get("type") in PRESET_TRANSITIONS:
-                    half = float(tr.get("duration", 0.3)) / 2
+                    half = transition_seconds(tr) / 2
                     room = min(_edge_room(i - 1, "tail"), _edge_room(i, "head"))
                     if half > room:
                         _issue(issues, "error", f"tracks[video].clips[{i}]",
                                f"'{tr['type']}' needs {half:.2f}s of styling on "
                                f"each side of the cut — a neighbor offers only "
                                f"{room:.2f}s (for a ramped clip that is its "
-                               "edge segment, a sixth of its source span or less)")
+                               "edge segment: a sixth of a from/to ramp, or the "
+                               "first or last stretch of a ramp of points)")
             total = tl["duration"]
             for ti, track in enumerate(tracks):
                 if track.get("kind") in ("overlay", "audio"):
@@ -1056,6 +1094,8 @@ def validate(comp: dict, exists=None, media_info: dict | None = None) -> list[di
                             _issue(issues, "warning", f"tracks[{ti}].clips[{ci}]",
                                    f"starts at {start}s — beyond the base "
                                    f"timeline end ({total:.2f}s)")
+            for validate_comp in edit.COMP_VALIDATORS:
+                validate_comp(comp, issues, media_info=media_info)
         except CompositionError as exc:
             _issue(issues, "error", "timeline", str(exc))
 
@@ -1142,9 +1182,8 @@ def media_paths(comp: dict) -> list[str]:
             for key in ("src", "image"):
                 if isinstance(clip, dict) and clip.get(key):
                     paths.append(clip[key])
-            if isinstance(clip, dict) and isinstance(clip.get("mask"), dict) \
-                    and clip["mask"].get("image"):
-                paths.append(clip["mask"]["image"])
+            if isinstance(clip, dict):
+                paths.extend(edit.clip_paths(clip))
             if isinstance(clip, dict) and isinstance(clip.get("color"), dict):
                 try:
                     paths.extend(color_mod.lut_refs(clip["color"]))
@@ -1205,6 +1244,32 @@ def _merge_patch(target: dict, patch: dict) -> None:
             _merge_patch(target[k], v)
         else:
             target[k] = copy.deepcopy(v)
+
+
+def _ramp_join(comp: dict, clips: list, idx: int, ttype, op: dict, ramp) -> str:
+    """``set_transition``'s ``ramp``: key the two clips' ends so the speed
+    peaks through the join (``speedramp.ramp_join``). Each side holds the
+    peak across what the join shows of it: an overlap's whole length, half a
+    cut preset's styling, two frames at a plain cut. Changes nothing when it
+    refuses."""
+    fps = float((comp.get("project") or {}).get("fps", 30) or 30)
+    try:
+        dur = float(op.get("duration", default_seconds(ttype)))
+    except (TypeError, ValueError):
+        raise CompositionError("duration must be a number") from None
+    if ttype == "cut":
+        hold = 2.0 / fps
+    elif ttype in PRESET_TRANSITIONS:
+        hold = dur / 2
+    else:
+        hold = frames_for(dur, fps) / fps
+    prev, clip = copy.deepcopy(clips[idx - 1]), copy.deepcopy(clips[idx])
+    try:
+        detail = speedramp_mod.ramp_join(prev, clip, ramp, float(op.get("peak", 3.0)), hold, fps)
+    except (TypeError, ValueError) as exc:
+        raise CompositionError(f"ramp: {exc}") from None
+    clips[idx - 1], clips[idx] = prev, clip
+    return detail
 
 
 # The schema's own edit ops (an edit module adds its own: edit.OPS).
@@ -1313,17 +1378,22 @@ def apply_operations(comp: dict, operations: list[dict]) -> tuple[dict, list[str
                         "set_transition: index must target clip 1+ "
                         "(the transition INTO that clip)")
                 ttype = op.get("transition", op.get("type", "fade"))
+                ramp = op.get("ramp")
+                if ramp is not None:
+                    detail = _ramp_join(comp, clips, idx, ttype, op, ramp)
                 if ttype == "cut":
                     clips[idx].pop("transition_in", None)
-                    results.append(f"ok: clip {idx} transition → hard cut")
+                    results.append(f"ok: clip {idx} transition → hard cut"
+                                   + (f"; ramp {ramp}: {detail}" if ramp is not None else ""))
                 else:
                     clips[idx]["transition_in"] = {
                         "type": ttype,
-                        "duration": float(op.get("duration", 0.5)),
+                        "duration": float(op.get("duration", default_seconds(ttype))),
                     }
                     results.append(
                         f"ok: clip {idx} transition_in → {ttype} "
-                        f"({clips[idx]['transition_in']['duration']}s)")
+                        f"({clips[idx]['transition_in']['duration']}s)"
+                        + (f"; ramp {ramp}: {detail}" if ramp is not None else ""))
 
             elif kind == "set_captions":
                 if op.get("captions") is None and "source" not in op:

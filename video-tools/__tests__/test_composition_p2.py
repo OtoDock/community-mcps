@@ -1,4 +1,4 @@
-"""Phase-2 validation: keyframes, effects, masks, rotation."""
+"""Validation: keyframes, effects, masks, rotation."""
 
 import composition as comp_mod
 
@@ -432,7 +432,7 @@ def test_rotate_overlay_only():
     comp = _comp([{"src": "a.mp4", "in": 0, "out": 5,
                    "transform": {"rotate": 10}}])
     issues = comp_mod.validate(comp, exists=lambda p: True, media_info=MEDIA)
-    assert any("overlay clips only" in i["message"] for i in issues)
+    assert any("a static rotate is for overlay clips" in i["message"] for i in issues)
 
 
 def test_denoise_mix_level_and_loudnorm_mode_validation():
@@ -471,7 +471,7 @@ def test_gain_keyframes_and_audio_fade_validation():
              "gain_keyframes": [{"t": 0, "gain_db": -6}]}]}])
     assert comp_mod.validate(ok, exists=lambda p: True, media_info=MEDIA) == []
 
-    # fade_in/fade_out on a base clip never did anything — say so.
+    # fade_in/fade_out on a base clip do nothing: the check says so.
     ignored = _comp([{"src": "a.mp4", "in": 0, "out": 5, "fade_in": 0.5}])
     issues = comp_mod.validate(ignored, exists=lambda p: True, media_info=MEDIA)
     assert any("do nothing on base clips" in i["message"] and i["level"] == "warning"
@@ -510,8 +510,14 @@ def test_caption_font_validation(monkeypatch, tmp_path):
 
     base["captions"] = {"source": str(srt), "font": "Papyrus"}
     issues = comp_mod.validate(base, exists=lambda p: True, media_info=MEDIA)
-    assert any("not installed in the render image" in i["message"]
+    assert any("the tool has no font 'Papyrus'" in i["message"] and "TikTok Sans" in i["message"]
                and i["level"] == "warning" for i in issues)
+    # A family of the tool's list is no warning where fontconfig lacks it (the
+    # library's files are the kit's), nor a family fetched by name.
+    base["captions"] = {"source": str(srt), "font": "tiktok-sans"}
+    assert comp_mod.validate(base, exists=lambda p: True, media_info=MEDIA) == []
+    base["captions"] = {"source": str(srt), "font": "Lobster", "_font_files": ["/state/x.ttf"]}
+    assert comp_mod.validate(base, exists=lambda p: True, media_info=MEDIA) == []
 
     base["captions"] = {"source": str(srt), "font": "Papyrus",
                         "font_file": "fonts/Papyrus.ttf"}
@@ -541,3 +547,31 @@ def test_set_captions_and_set_audio_master_accept_the_new_keys():
     assert comp["audio_master"]["eq"] == {"preset": "warm"}
     assert results[0].startswith("ok:") and results[1].startswith("ok:")
     assert results[2].startswith("error:")
+
+
+def test_rotation_keyframes_turn_a_base_clip_and_keep_the_frame_full():
+    from compiler import compile_render
+    kfs = [{"t": 0, "rotate": 0}, {"t": 2, "rotate": 10}]
+    comp = _comp([{"src": "a.mp4", "in": 0, "out": 5, "transform": {"keyframes": kfs}}])
+    assert not [i for i in comp_mod.validate(comp, exists=lambda p: True, media_info=MEDIA)
+                if i["level"] == "error"]
+    graph = compile_render(comp, MEDIA).graph
+    # 640x360: the cover factor of 10 degrees, cos + (640/360) sin.
+    assert "scale=trunc(iw*1.293516/2)*2:trunc(ih*1.293516/2)*2" in graph
+    assert "rotate=a='(if(lt(t,0),0,if(lt(t,2),0+(10-0)*(t-0)/(2),10)))*PI/180':ow=640:oh=360" in graph
+    assert "zoompan" not in graph                        # nothing moves but the turn
+    far = _comp([{"src": "a.mp4", "in": 0, "out": 5,
+                  "transform": {"keyframes": [{"t": 0, "rotate": 0}, {"t": 1, "rotate": 60}]}}])
+    assert any("-45–45 degrees on a base clip" in i["message"]
+               for i in comp_mod.validate(far, exists=lambda p: True, media_info=MEDIA))
+
+
+def test_an_overlay_turns_with_keyframes_too():
+    from compiler import compile_render
+    comp = _comp([{"src": "a.mp4", "in": 0, "out": 5}], tracks_extra=[{"kind": "overlay", "clips": [
+        {"src": "b.mp4", "start": 0, "transform": {"keyframes": [{"t": 0, "rotate": 0},
+                                                                 {"t": 1, "rotate": 180}]}}]}])
+    assert not [i for i in comp_mod.validate(comp, exists=lambda p: True, media_info=MEDIA)
+                if i["level"] == "error"]
+    assert "rotate=a='(if(lt(t,0),0,if(lt(t,1),0+(180-0)*(t-0)/(1),180)))*PI/180':c=black@0" \
+        in compile_render(comp, MEDIA).graph

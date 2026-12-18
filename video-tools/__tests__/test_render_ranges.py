@@ -12,6 +12,7 @@ import pytest
 
 from conftest import HAVE_FFMPEG, same_path
 
+import audiofx
 import composition as comp_mod
 import renderer
 from windows import plan_segments
@@ -125,11 +126,11 @@ def test_a_finals_audio_past_its_ceiling_is_encoded_once_more_with_the_excess_of
     issues = []
     _, _, got = asyncio.run(renderer._render_audio(
         comp, comp, media, mode="final", span=None, tmp=tmp_path, issues=issues))
-    # -1.8 dBTP against a -3 ceiling: 1.2 dB off, and 0.1 more.
-    assert len(graphs) == 2 and "LN,volume=-1.3dB" in graphs[1] and "volume=" not in graphs[0]
+    # -1.8 dBTP against a -3 ceiling: the peaks held 1.2 dB lower, and 0.1 more.
+    assert len(graphs) == 2 and "LN," + audiofx.peak_cut(-3, 1.3) in graphs[1] and "alimiter" not in graphs[0]
     assert got["true_peak_dbtp"] == -3.1
     assert [i["message"] for i in issues] == [
-        "the encoded audio passed the -3 dBTP ceiling: turned down 1.3 dB, now -14.9 LUFS at "
+        "the encoded audio passed the -3 dBTP ceiling: its peaks were held 1.3 dB lower, now -14.9 LUFS at "
         "-3.1 dBTP"]
 
     # Without loudness a final is measured as delivered all the same, and never turned down.
@@ -142,10 +143,59 @@ def test_a_finals_audio_past_its_ceiling_is_encoded_once_more_with_the_excess_of
 
 
 @needs_ffmpeg
+
+def test_a_finals_audio_is_encoded_again_until_its_true_peak_is_under_the_ceiling(monkeypatch, tmp_path):
+    """The codec's overshoot moves with the signal: a mix of music and a
+    voice delivered at -1.75 dBTP against a -2 ceiling came out at -1.30
+    once turned down 0.35 dB (measured). Each pass still over holds the
+    peaks its new excess lower too, and 0.1 dB more than the pass before;
+    nothing is let through over the ceiling, not 0.03 dB."""
+    graphs = []
+
+    async def run(args, **kw):
+        script = args[args.index("-filter_complex_script") + 1]
+        graphs.append(Path(script).read_text())
+        return b"", ""
+
+    async def loudness(resolved, media_info, cfg, tmp):
+        return "LN", {"input_i": -20}
+    monkeypatch.setattr(renderer, "run_ffmpeg", run)
+    monkeypatch.setattr(renderer, "_measure_loudnorm", loudness)
+    monkeypatch.setattr(renderer, "_apply_loudnorm", lambda g, ln, r, i: g.replace("__LOUDNORM__", ln))
+    comp = comp_mod.new_composition({"width": 320, "height": 180, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"src": "a.mp4", "in": 0, "out": 2}]
+    comp["audio_master"] = {"gain_db": 0, "loudnorm": {"target_lufs": -14, "true_peak": -2}}
+    media = {"a.mp4": {"duration": 2.0, "has_video": True, "has_audio": True}}
+
+    def final(peaks):
+        measured = iter({"integrated_lufs": -14.5, "true_peak_dbtp": peak, "lra": 1.6} for peak in peaks)
+
+        async def delivered(path):
+            return next(measured)
+        monkeypatch.setattr(renderer, "_measure_delivered", delivered)
+        graphs.clear()
+        issues = []
+        _, _, got = asyncio.run(renderer._render_audio(
+            comp, comp, media, mode="final", span=None, tmp=tmp_path, issues=issues))
+        return got["true_peak_dbtp"], [g.split("LN", 1)[1].split("[", 1)[0] for g in graphs], issues
+
+    # 0.25 over, then 0.7 over after the first pass: 0.35 dB, then 0.35 + 0.9.
+    peak, cuts, issues = final([-1.75, -1.30, -2.2])
+    assert peak == -2.2 and cuts == ["", "," + audiofx.peak_cut(-2, 0.35), "," + audiofx.peak_cut(-2, 1.25)]
+    assert [i["message"] for i in issues] == ["the encoded audio passed the -2 dBTP ceiling: its peaks were "
+                                              "held 1.25 dB lower, now -14.5 LUFS at -2.2 dBTP"]
+    # A hair over is over.
+    peak, cuts, _ = final([-1.97, -2.1])
+    assert peak == -2.1 and cuts == ["", "," + audiofx.peak_cut(-2, 0.13)]
+    # Still over after every pass: said, and the passes end.
+    peak, cuts, issues = final([-1.5] * (renderer.PEAK_PASSES + 1))
+    assert len(cuts) == renderer.PEAK_PASSES + 1 and issues[0]["message"].endswith(
+        "at -1.5 dBTP, still over: lower true_peak in audio_master")
+
 def test_each_heavy_step_of_a_final_range_claims_its_share(project, monkeypatch):
     """The loudness measure, the audio, the delivered measure and each
-    window claim, in that order; a window at the range's edge claims its pad
-    too; the join claims nothing."""
+    window claim, in that order; a window's side on the range's edge claims
+    its pad too, a side inside the range none; the join claims nothing."""
     root, path = project
     comp = comp_mod.load_composition(str(path))
     comp["audio_master"] = {"gain_db": 0, "loudnorm": {"target_lufs": -16, "true_peak": -1.5}}
@@ -175,6 +225,7 @@ def test_each_heavy_step_of_a_final_range_claims_its_share(project, monkeypatch)
     # A 1 MB budget fits no window: each runs its decoders on one thread.
     pad = renderer.WINDOW_PAD
     assert claims[0] == estimate_window_bytes(pruned, media_info, max(0.0, span[0] - pad),
-                                              min(total, windows[0][1] + pad), decoder_threads=1)
-    assert claims[0] > estimate_window_bytes(pruned, media_info, *windows[0], decoder_threads=1)
+                                              windows[0][1], decoder_threads=1)
+    assert claims[-1] == estimate_window_bytes(pruned, media_info, windows[-1][0],
+                                               min(total, span[1] + pad), decoder_threads=1)
     assert calls == [(c, True) for c in audio + claims] + [(None, False)]

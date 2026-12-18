@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#stage{position:absolute;inset:0}
+.card{position:absolute;left:0;top:0;box-sizing:border-box}
+.card.panel{background:var(--vt-panel);opacity:0;
+  box-shadow:0 0.6em 2em color-mix(in srgb, var(--vt-background) 35%, transparent)}
+.bar{position:absolute;background:var(--vt-accent);border-radius:999px;transform:scaleY(0)}
+.logo{display:block;object-fit:contain;opacity:0}
+.title{margin:0;font-family:var(--vt-display);font-weight:770;letter-spacing:-0.022em;color:var(--vt-text);
+  text-wrap:balance}
+.w{display:inline-block;white-space:pre;opacity:0}
+.line{margin:0;font-family:var(--vt-text-font);font-weight:560;color:var(--vt-text);text-wrap:balance;opacity:0}
+.handle{margin:0;font-family:var(--vt-text-font);font-weight:620;color:var(--vt-accent);text-wrap:balance;opacity:0}
+</style>
+<script src="/__kit__/vt-motion.js"></script>
+<script src="/__kit__/templates/common.js"></script>
+</head><body><div id="stage"></div><script>
+// The end card: the logo, the title word by word, up to three short lines one
+// after the other, and the handle last in the accent colour; it holds to the
+// end with a slow push. On the background it sits centred in the frame; over
+// footage (background off) it sits in a panel box in the lower third, so it
+// reads over any picture, with an accent bar at its left edge only when the
+// brand's label asks for one.
+(() => {
+  'use strict';
+  const P = window.vtParams;
+  const T = vtTemplate;
+  const { seg, ease, times, clamp, lerp } = vtMotion;
+  const f = T.frame(4);
+  // Over footage the card has its own panel, so it needs no shade.
+  const fill = T.backdrop(P.background !== false, { shade: false });
+  const lead = T.lead(fill);
+  const panel = !fill;
+  const src = P.logo || (window.vtBrand && window.vtBrand.logo) || null;
+  const stage = document.getElementById('stage');
+  const lines = (P.lines || []).map((line) => String(line.text || '').trim()).filter(Boolean).slice(0, 3);
+  const card = T.el('div', `card${panel ? ' panel' : ''}`, stage);
+  const bar = panel && T.css('--vt-label-bar') === 'true' ? T.el('div', 'bar', card) : null;
+  let draw = () => {};
+  window.vtRender = (t) => draw(t);
+  vt.ready(document.fonts.ready);
+  vt.ready(async () => {
+    const [picture] = await Promise.all([T.picture(src), T.fonts([P.title, ...lines, P.handle].join(' '))]);
+    draw = build(picture);
+  });
+
+  function build(picture) {
+    const safe = T.safe('title', 0.012 * f.short);
+    const align = panel ? 'left' : 'center';
+    card.style.textAlign = align;
+    const titleBase = panel ? clamp(Math.min(0.065 * f.h, 0.085 * f.w), 0.04 * f.h, 0.09 * f.h)
+      : clamp(Math.min(0.085 * f.h, 0.1 * f.w), 0.04 * f.h, 0.09 * f.h);
+    const pad = panel ? titleBase * 0.62 : 0;
+    const barW = bar ? Math.max(3, titleBase * 0.08) : 0;
+    const padLeft = bar ? pad + barW + pad * 0.8 : pad;
+    const outer = panel ? (f.portrait ? safe.width : Math.min(safe.width, 0.62 * f.w)) : safe.width;
+    const width = outer - padLeft - pad;
+    card.style.padding = panel ? `${pad}px ${pad}px ${pad * 1.05}px ${padLeft}px` : '0';
+    card.style.borderRadius = panel ? `${titleBase * 0.28}px` : '0';
+
+    let logo = null;
+    if (picture) {
+      logo = picture;
+      logo.className = 'logo';
+      logo.alt = 'Logo';
+      const ratio = picture.naturalWidth && picture.naturalHeight ? picture.naturalWidth / picture.naturalHeight : 1;
+      const lh = titleBase * (panel ? 0.95 : 1.25);
+      const lw = Math.min(lh * ratio, width * 0.5);
+      Object.assign(logo.style, { width: `${lw}px`, height: `${lw / ratio}px`, margin: panel ? '0' : '0 auto',
+        marginBottom: `${titleBase * 0.45}px` });
+      card.appendChild(logo);
+    }
+    const title = T.el('h1', 'title', card);
+    const spans = T.words(title, P.title);
+    const titleSize = T.fitTitle(title, { size: titleBase, width, lines: f.portrait ? 3 : 2, lineHeight: 1.06 }, f);
+    const lineBase = clamp(titleSize * 0.5, 0.034 * f.short, 0.05 * f.short);
+    const lineNodes = lines.map((text, i) => {
+      const node = T.el('p', 'line', card, text);
+      node.style.marginTop = `${i === 0 ? titleSize * 0.32 : lineBase * 0.22}px`;
+      T.fitText(node, { size: lineBase, min: lineBase * 0.75, width, lines: 2, lineHeight: 1.25 });
+      return node;
+    });
+    let handle = null;
+    let handleSize = 0;
+    if (P.handle) {
+      handle = T.el('p', 'handle', card, P.handle);
+      handle.style.marginTop = `${(lines.length ? lineBase * 0.5 : titleSize * 0.36)}px`;
+      handleSize = T.fitText(handle, { size: lineBase * 0.82, min: lineBase * 0.6, width, lines: 2, lineHeight: 1.3 });
+    }
+    if (panel) {
+      // The box as wide as its widest line.
+      for (const node of [title, ...lineNodes, handle]) {
+        if (!node) continue;
+        node.style.width = 'max-content';
+        node.style.maxWidth = `${width}px`;
+      }
+    } else {
+      card.style.width = `${width}px`;
+    }
+    const cw = card.offsetWidth;
+    const ch = card.offsetHeight;
+    let left;
+    let top;
+    if (panel) {
+      left = (f.w - cw) / 2;
+      top = clamp((f.portrait ? 0.7 : 0.72) * f.h - ch / 2, safe.top, safe.top + safe.height - ch);
+      if (bar) Object.assign(bar.style, { left: `${pad}px`, top: `${pad * 0.9}px`, bottom: `${pad * 0.95}px`, width: `${barW}px`,
+        transformOrigin: '50% 0' });
+    } else {
+      left = (f.w - cw) / 2;
+      top = (f.h - ch) / 2;
+    }
+    card.style.left = `${left}px`;
+    card.style.top = `${top}px`;
+    card.style.transformOrigin = panel ? '0 50%' : '50% 50%';
+
+    // The beats, in seconds of the build.
+    const boxAt = 0;
+    const logoAt = panel ? 0.08 : 0;
+    const titleAt = logo ? logoAt + 0.14 : (panel ? 0.1 : 0);
+    const titleEnd = titleAt + (spans.length - 1) * times.wordStagger + 0.5;
+    const linesAt = titleEnd - 0.22;
+    const lineStep = 0.08;
+    const handleAt = linesAt + lineNodes.length * lineStep + (lineNodes.length ? 0.12 : 0);
+    const rise = (b, node, at, px) => {
+      const s = seg(b, at, 0.5, ease.arrive);
+      T.pose(node, { y: (1 - s) * 0.45 * px, opacity: seg(b, at, 0.3, ease.arrive) });
+    };
+
+    return (t) => {
+      const b = t + lead;
+      if (panel) {
+        const s = seg(b, boxAt, 0.32, ease.arrive);
+        card.style.opacity = String(s);
+        card.style.filter = s < 0.999 ? `blur(${(1 - s) * titleBase * 0.3}px)` : '';
+        if (bar) bar.style.transform = `scaleY(${Math.max(0, seg(b, 0.12, 0.5, ease.overshoot(1.2)))})`;
+      }
+      if (logo) {
+        const s = seg(b, logoAt, 0.55, ease.arrive);
+        T.pose(logo, { scale: lerp(0.9, 1, s), opacity: seg(b, logoAt, 0.3, ease.arrive), blur: (1 - s) * 0.1 * titleSize });
+      }
+      spans.forEach((span, i) => rise(b, span, titleAt + i * times.wordStagger, titleSize));
+      lineNodes.forEach((node, i) => rise(b, node, linesAt + i * lineStep, lineBase));
+      if (handle) rise(b, handle, handleAt, handleSize);
+      const scale = (panel ? lerp(0.94, 1, seg(b, boxAt, 0.32, ease.arrive)) : 1) * T.drift(t, f, 0.015);
+      card.style.transform = `scale(${scale})`;
+    };
+  }
+})();
+</script></body></html>

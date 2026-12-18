@@ -13,6 +13,7 @@ import composition as comp_mod
 import edit
 import jobs
 import renderer
+from motion_engine import templates as templates_mod
 from fftools import memory_now
 from shared import (
     _normalize_operations,
@@ -45,11 +46,12 @@ def _timeline_report(resolved: dict, media_info: dict) -> str:
     clips = comp_mod.base_track(resolved)["clips"]
     for entry in tl["base"]:
         clip = clips[entry["index"]]
+        label = edit.split.describe(clip, media_info, resolved["project"]) or _clip_label(clip)
         trans = entry.get("transition")
         suffix = (f"  ← {trans['type']} {float(trans.get('duration', 0.5)):.2g}s"
                   if trans else "")
         lines.append(
-            f"  [{entry['index']}] {_clip_label(clip):<28} "
+            f"  [{entry['index']}] {label:<28} "
             f"{entry['start']:>7.2f} → {entry['end']:>7.2f} "
             f"({entry['duration']:.2f}s){suffix}")
     return "\n".join(lines)
@@ -57,10 +59,31 @@ def _timeline_report(resolved: dict, media_info: dict) -> str:
 
 async def _validation_block(comp: dict) -> tuple[str, list[dict], dict, dict]:
     resolved, media_info, issues = await renderer.prepare(comp, _resolve_path)
+    if not any(i["level"] == "error" for i in issues):
+        try:
+            timeline = comp_mod.compute_timeline(resolved, media_info)
+        except comp_mod.CompositionError:
+            timeline = None
+        if timeline is not None:
+            issues += await asyncio.to_thread(templates_mod.stale_label_tracks, resolved, timeline)
+            issues += await edit.split.face_issues(resolved, media_info)
     parts = [comp_mod.format_issues(issues)]
     if not any(i["level"] == "error" for i in issues):
         parts.append(_timeline_report(resolved, media_info))
     return "\n\n".join(parts), issues, resolved, media_info
+
+
+def _correct_by_default(comp: dict) -> None:
+    """A new composition corrects its video clips (``project.color.correct``)
+    unless it says otherwise; a file it was made from keeps what it says."""
+    proj = comp.get("project")
+    if not isinstance(proj, dict):
+        return
+    col = proj.get("color")
+    if col is None:
+        proj["color"] = {"correct": True}
+    elif isinstance(col, dict) and "correct" not in col:
+        proj["color"] = {**col, "correct": True}
 
 
 async def handle_create_composition(args: dict):
@@ -94,6 +117,8 @@ async def handle_create_composition(args: dict):
         comp.setdefault("captions", None)
     else:
         comp = comp_mod.new_composition(args.get("project"))
+    if not from_file:
+        _correct_by_default(comp)
 
     await asyncio.to_thread(comp_mod.save_composition, path, comp)
     await _notify_file_written(path)
@@ -243,7 +268,8 @@ async def handle_render_composition(args: dict):
             renderer.discard(plan)
             raise
         try:
-            job = jobs.start(plan, lambda result: _render_report(result, mode, plan))
+            job = jobs.start(plan, lambda result: _render_report(result, mode, plan),
+                             expected_s=expected)
         except ValueError as exc:
             return f"Error: {exc}"
         answer = {"job_id": job.id, "state": job.state, "output": _to_agents_relative(plan.out),
@@ -278,9 +304,9 @@ async def handle_render_composition(args: dict):
     await asyncio.to_thread(jobs.remember_speed, mode, speed.get("expected_s"), speed.get("seconds"))
     await _report_end(plan, "done", started, result=result)
 
-    # Without this, satellite installs never receive the RENDER — the main
-    # deliverable — and the advertised display_video step 400s on a missing
-    # file (seen in production).
+    # A session on a paired computer gets the render through this call:
+    # without it the file never reaches that computer, and display_video,
+    # which the answer names, finds no file.
     await _notify_file_written(result["output"])
     return _render_report(result, mode, plan)
 

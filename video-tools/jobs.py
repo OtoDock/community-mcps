@@ -69,6 +69,10 @@ KEEP_RECORDS_S = 7 * 86400
 MAX_RECORDS = 300
 # A running job's record is written again at most this often.
 SAVE_EVERY_S = 5.0
+# What a stop of the tool gives its jobs to end and write their records and
+# reports (``stop_all``), inside docker's 10 s and the server's own wait for
+# its connections (server.py).
+STOP_WAIT_S = 5.0
 SPEED_RENDERS = 10
 REPORT_MARK = "video-tools render report"
 REPORT_MAX_BYTES = 1 << 20
@@ -118,6 +122,9 @@ class Job:
     seconds_left: float | None = None
     mode: str = ""
     report: str | None = None          # the report's container path, when it writes one
+    # The time the start answered: a render that ends before its steps
+    # finish reports it still.
+    expected_s: float | None = None
     started_at: float = field(default_factory=time.time)
     saved: float = 0.0
 
@@ -153,9 +160,10 @@ async def _owned(job: Job, *, writing: bool) -> bool:
     return _to_agents_relative(answer) == job.place
 
 
-def start(plan: renderer.RenderPlan, report) -> Job:
+def start(plan: renderer.RenderPlan, report, expected_s: float | None = None) -> Job:
     """Queue the heavy half of a planned render. ``report(result)`` turns the
-    finished result into the answer ``render_status`` gives. Refuses a fifth
+    finished result into the answer ``render_status`` gives; ``expected_s``
+    is the time the start answered. Refuses a fifth
     waiting job and an output on a machine (it would never be pushed back
     once the call's session ended). Nothing here awaits: a cancel of the
     call cannot leave a job that has no task."""
@@ -169,7 +177,7 @@ def start(plan: renderer.RenderPlan, report) -> Job:
         renderer.discard(plan)
         raise ValueError(FULL)
     job = Job(id=secrets.token_hex(16), output=plan.out, place=place, mode=plan.mode,
-              report=plan.report)
+              report=plan.report, expected_s=expected_s)
     _jobs[job.id] = job
 
     def on_progress(percent: float, step: str, left: float) -> None:
@@ -222,6 +230,18 @@ def start(plan: renderer.RenderPlan, report) -> Job:
     # judge for every file the render writes on its own.
     job.task = asyncio.get_running_loop().create_task(run())
     return job
+
+
+async def stop_all(wait_s: float = STOP_WAIT_S) -> None:
+    """The tool is stopping (a restart, an update, ``docker stop``): every job
+    still waiting or running ends now as ``stopped``, its record and its
+    report written while the process is here. A job that takes longer reads
+    as stopped from its record at the next start."""
+    tasks = [job.task for job in _jobs.values() if job.task is not None and not job.task.done()]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=wait_s)
 
 
 async def status(job_id: str) -> dict:
@@ -361,7 +381,7 @@ def _finish(job: Job, plan) -> bool:
     _save(job)
     wrote = bool(job.report) and write_report(
         job.report, plan, state=job.state, started_at=job.started_at, result=job.result,
-        error=job.error, job_id=job.id, peak_mb=job.peak.mb)
+        error=job.error, job_id=job.id, peak_mb=job.peak.mb, expected_s=job.expected_s)
     _prune_records()
     return wrote
 
@@ -445,10 +465,12 @@ def report_place_free(path: str) -> bool:
 
 
 def write_report(path: str, plan, *, state: str, started_at: float, result: dict | None = None,
-                 error: str = "", job_id: str | None = None, peak_mb: int = 0) -> bool:
+                 error: str = "", job_id: str | None = None, peak_mb: int = 0,
+                 expected_s: float | None = None) -> bool:
     """The render's report beside its output; whether it was written. A
     file that is not a report, put there while the render ran, is kept. A
-    failed write is logged. Blocking: a thread runs it."""
+    failed write is logged. ``expected_s`` is the start's, for a render with
+    no result. Blocking: a thread runs it."""
     result = result or {}
     report = {
         "report": REPORT_MARK, "version": 1, "job_id": job_id, "state": state,
@@ -456,7 +478,7 @@ def write_report(path: str, plan, *, state: str, started_at: float, result: dict
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_at)),
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "seconds": result.get("seconds", round(time.time() - started_at, 2)),
-        "expected_s": result.get("expected_s"), "steps": result.get("steps"),
+        "expected_s": result.get("expected_s", expected_s), "steps": result.get("steps"),
         "warnings": [f"{w['where']}: {w['message']}" for w in plan.issues if w["level"] == "warning"],
         "memory": result.get("memory") or {"limit_mb": memory_now()["limit_mb"], "peak_mb": peak_mb},
         "audio": result.get("audio"), "error": error or None,

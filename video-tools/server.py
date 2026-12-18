@@ -5,12 +5,17 @@ The agent edits a declarative composition file (<name>.vproj.json) in the
 workspace; this server analyzes media, compiles the composition to an ffmpeg
 filtergraph, and renders web-safe MP4.
 
-Modules: shared.py (session binding, paths), fftools.py (ffmpeg layer),
+Modules: shared.py (session binding, paths), safe_fs.py (files opened
+beneath the mount), fftools.py (ffmpeg layer and the memory gate),
 composition.py (schema), edit/ (editing features, each with its clip keys
 and ops), compiler.py (filtergraph), windows.py (the windows a render runs
-in), renderer.py (orchestration), captions.py, color.py, analysis.py,
-quickops.py, project.py (handlers). A tool is a schema in TOOLS and a line in
-HANDLERS.
+in), renderer.py (orchestration), jobs.py (background renders and their
+records), captions.py, color.py, colormatch.py, audiofx.py, stab.py,
+slowmo.py, speedramp.py, transitions.py, track.py, reframe.py, cutout.py,
+analysis.py, quickops.py (edit_video), project.py (composition handlers),
+motion.py with motion_engine/ (pages, templates, the fast capture, checks
+and 3D scenes) and ingest/ (import_media, log_footage, the network close).
+A tool is a schema in TOOLS and a line in HANDLERS.
 """
 
 import importlib
@@ -26,6 +31,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 import edit
+import fonts as fonts_mod
 from shared import MCP_PORT, begin_call, fix_write_root, logger, set_request_context
 
 _CLIP_SCHEMA_DOC = (
@@ -57,13 +63,36 @@ _CLIP_SCHEMA_DOC = (
     "against the ungraded frame, the NLE-style intensity control; "
     "clarity 0–1 (contrast-adaptive sharpen, halo-free) and sharpness 0–1 "
     "(classic unsharp) run AFTER the LUTs at the render resolution; "
+    "correct: true | false | 0–1 = the clip's own correction (white "
+    "balance, exposure, black and white points measured on its frames, "
+    "capped so a scene keeps its intent), before match and the look; a new "
+    "composition has project.color.correct: true for its base-track video "
+    "clips, so set correct: false on a screen recording, a graphic or "
+    "brand-colour footage (an overlay is corrected only when it asks); "
+    "project.color (its correction, look, clarity, sharpness) grades "
+    "FOOTAGE only (video clips and photos), never a still with alpha (a "
+    "logo), an SVG, a GIF, a fill or a clip the tool made (motion graphics, "
+    "3D), so graphics keep their brand colours; footage: true | false on a "
+    "clip's color overrides that (an RGB PNG graphic needs footage: false); "
     "match: SHOT COLOR-MATCHING (base clips) — {ref: 'path@seconds'} "
     "grades this clip to sit with that reference frame (drone vs camera, "
     "different takes), or bridge mode {ramp_from: 'clipA.mp4@11.9', "
     "ramp_to: 'clipB.mp4@0.1'} which ramps invisibly between a "
     "grade-matched start and end — THE fix for an AI transition bridge "
     "that doesn't color-match its neighbors (keep the cuts hard); "
-    "strength 0–1}. COLOUR MANAGEMENT (media clips): the timeline is "
+    "strength 0–1}; color_keys: a grade that MOVES inside the clip, "
+    "[{t, exposure?, contrast?, saturation?, brightness?, gamma?, "
+    "temperature?}, …] in clip-local seconds, every animated key in every "
+    "keyframe (black and white into colour, a flash settling), on top of "
+    "the clip's grade; delogo: paints out a logo or burned-in mark from "
+    "the pixels around it, {box: [x, y, w, h]} or {track: [{t, box}, …]} "
+    "(t in source seconds; from track_object's keyframes t is its start "
+    "plus the keyframe's t, and box is [W/2 + pos[0] - w/2, H/2 + pos[1] - "
+    "h/2, w, h] for a W×H source and a w×h mark; a pixel of margin inside "
+    "the frame), on the source as it shows; inpaint: paints out a mark "
+    "of any shape, {mask: picture, radius?: 1-20}, white in the mask painted "
+    "from the pixels around it, every frame of the clip, a clip of 600 s at "
+    "most. COLOUR MANAGEMENT (media clips): the timeline is "
     "Rec.709; color.input {matrix, primaries, transfer, range} declares the "
     "SOURCE colorimetry when the file is untagged or mistagged (values like "
     "bt2020nc / bt2020 / hlg|pq|bt709 / tv|pc — probe_media shows what the "
@@ -83,19 +112,25 @@ _CLIP_SCHEMA_DOC = (
     "project-wide: vignette / grain / sharpen (each true, 0–1, or "
     "{strength|amount}), plus project.letterbox: '2.39' (cinemascope "
     "bars drawn over the frame; captions render on top of the bars).\n"
-    "ANIMATION: transform.keyframes = [{t, scale?, pos?}, …] with t in "
-    "clip-local seconds, linearly interpolated (replaces static scale/pos). "
-    "Base clips animate scale ≥ 1 and pos — the Ken Burns move "
-    "(e.g. [{t:0, scale:1, pos:[0,0]}, {t:5, scale:1.15, pos:[40,-20]}]). "
-    "Overlays animate pos only.\n"
+    "ANIMATION: transform.keyframes = [{t, scale?, pos?, rotate?}, …] with t "
+    "in clip-local seconds, linearly interpolated (replaces static "
+    "scale/pos/rotate). Base clips animate scale ≥ 1 and pos — the Ken "
+    "Burns move (e.g. [{t:0, scale:1, pos:[0,0]}, {t:5, scale:1.15, "
+    "pos:[40,-20]}]) — and rotate up to ±45 degrees, zoomed in once so the "
+    "frame stays full. Overlays animate pos and rotate.\n"
     "OVERLAY clips add: start (timeline seconds — REQUIRED), fade_in/"
     "fade_out (seconds, alpha fades), transform.opacity 0–1, transform."
     "rotate (degrees), effects: [{type: chromakey|colorkey|despill, color "
-    "'#hex', similarity, blend}] (green-screen keying), mask: {image: "
-    "grayscale path — white shows, black hides}. Overlays keep natural "
+    "'#hex', similarity, blend}] (green-screen keying), mask (white shows, "
+    "black hides): {image: grayscale path}, {video: path, in?: s} (its "
+    "brightness, aligned to the clip's start, the last frame held) or "
+    "{shape: rect|ellipse, keys: [{t, box: [x, y, w, h], feather?}], "
+    "invert?} (in the overlay's own pixels, t clip-local, straight lines "
+    "between keys). Overlays keep natural "
     "size (scale is relative) and honor PNG/WebM alpha — motion clips from "
     "render_motion_clip drop straight in as src.\n"
-    "AUDIO clips: src, start (REQUIRED), in/out, gain_db, fade_in/fade_out "
+    + edit.split.CLIP_DOC +
+    "AUDIO clips: src, start (REQUIRED), in/out, gain_db, mute, fade_in/fade_out "
     "(seconds; per-sample afade — use these for 20–50 ms splice edges), "
     "gain_keyframes: [{t, gain_db}, …] = GAIN AUTOMATION (clip-local "
     "seconds, absolute dB at each point, linear between points, held "
@@ -105,7 +140,16 @@ _CLIP_SCHEMA_DOC = (
     "audio plus other audio clips (a music bed dips under a voice-over "
     "clip even when the base video is silent). Base-track clips take the "
     "same gain_keyframes plus audio_fade_in/audio_fade_out (sound only; "
-    "picture fades are transitions).\n"
+    "picture fades are transitions). DJ MOVES (a base clip, from the clip "
+    "before it): audio_transition: {type: filter_swap (the outgoing sound "
+    "sinks under a closing low-pass while this one rises out of a "
+    "high-pass, 0.8 s) | rewind (the outgoing sound spins back, 0.6 s) | "
+    "power_down (it slows to a stop like a turntable, 0.6 s) | echo_out (it "
+    "echoes on its beat while this one waits for the next downbeat, 4 "
+    "beats), length?: 0.1–3 s | beats?: 0.5–8} on the clips' own sound, "
+    "never an audio track's: for a piece the real sound carries, never on "
+    "speech or a calm piece; analyze_audio the outgoing clip first so the "
+    "move lands on its beat.\n"
     "AUDIO SWEETENING (base + audio media clips): audio: {denoise: true "
     "(broadband) | \"voice\" (speech NN model) | 0–1 (the voice model at "
     "that wet mix — blend when a voice comes through room speakers, a flat "
@@ -130,7 +174,7 @@ _CLIP_SCHEMA_DOC = (
     "dynamic = the leveller on purpose.\n"
     "Base-track clips are SEQUENTIAL: no gaps, no start field — order is "
     "position. Built-in looks: teal-orange, filmic, clean-punch, bw-classic, "
-    "warm-golden, cool-matte, vivid, faded-retro."
+    "warm-golden, cool-matte, vivid, faded-retro, moody."
 )
 
 # An output path's rule, said on every tool that writes one.
@@ -347,16 +391,20 @@ TOOLS = [
             "'video', index: 3, patch: {in: 2.5, out: 4.0, color: {lut: "
             "'filmic'}}} changes one clip and keeps the rest} · remove_clip {track, index} · "
             "move_clip {track, from, to} · set_transition {index, transition: "
-            "xfade-name|'cut', duration} (transition INTO base clip index) · "
+            "xfade-name|'cut', duration, ramp?: in|out|through, peak?} "
+            "(transition INTO base clip index; ramp speeds the clip before up into "
+            "the join (in), the clip after down out of it (out) or both (through), "
+            "peak speed 3 by default, by writing speed_ramp points on the two clips, "
+            "which need in and out set) · "
             "add_track {kind} · remove_track {track} · set_project {width/"
             "height/fps/background/color/vignette/grain/sharpen/letterbox} "
             "· set_captions {source: "
             ".transcript.json/.srt/.ass, preset: karaoke|word-pop|clean|"
             "minimal, position: lower_third|center|top, highlight_color, "
             "uppercase, font_size, max_words_per_cue, offset, font: a "
-            "family shipped in the image (Inter, Roboto, Comfortaa, "
-            "Montserrat, Liberation Sans, DejaVu Sans, Noto Sans, JetBrains "
-            "Mono) or font_file: a workspace .ttf/.otf (its declared family "
+            "family of the tool's library (" + fonts_mod.library_line() + "), "
+            "or any Google Fonts family by its name (fetched once, before the "
+            "render), or font_file: a workspace .ttf/.otf (its declared family "
             "is used), bold (default true), italic} · "
             "set_audio_master {gain_db, loudnorm: true|{target_lufs, "
             "true_peak, lra, mode: auto|linear|dynamic}, eq, compress, "
@@ -366,7 +414,10 @@ TOOLS = [
             "Common transitions: fade, dissolve (a crossfade), circleopen, "
             "wipeleft, slideleft, smoothleft, zoomin, pixelize (full xfade "
             "set supported; pixel_dissolve is ffmpeg's random-pixel "
-            "dissolve). WOW PRESETS (social-style, duration 0.1–0.6s): "
+            "dissolve; the slides are eased pushes with a light blur, the "
+            "wipes an eased soft edge, fadeblack/fadewhite an even dip "
+            "through the colour, zoomin a push-in while the next shot fades "
+            "in; a transition with no duration lasts 0.5 s). WOW PRESETS (social-style, duration 0.1–0.6s): "
             "whip_pan, zoom_punch, flash_cut, glitch, spin, shake — these "
             "style the frames around a HARD CUT (no overlap, timeline "
             "unchanged) and hit hardest on a beat; glitch and shake are "
@@ -377,9 +428,11 @@ TOOLS = [
             "slow-fast-slow ramp and building blur, the incoming zooms to "
             "rest — zoom_out pulls back, zoom_in punches forward. "
             "PREMIUM MOTION PRESETS (overlap like an xfade): whip_left / "
-            "whip_right (a real camera whip: both frames WRAP around "
-            "eased slow-fast-slow — no clip edge ever shows — and the "
-            "swap hides under peak blur mid-whip), luma_wipe (the "
+            "whip_right (a camera whip: the two shots move as one strip, "
+            "slow-fast-slow, with a motion blur that peaks mid-move, 0.3 s "
+            "unless given; "
+            "whip_right moves the picture left and brings the next shot in "
+            "from the right), luma_wipe (the "
             "next scene grows out of the brightest shapes of the outgoing "
             "frame — an organic mask-style reveal, no mask asset needed) and "
             "defocus (a crossfade while the outgoing shot blurs out and the "
@@ -433,7 +486,7 @@ TOOLS = [
             "dynamic; set audio_master.loudnorm.mode 'linear' to forbid it) "
             "and the loudness/true-peak/LRA MEASURED on the encoded audio "
             "(when the AAC encode passes the true-peak ceiling, the audio is "
-            "encoded once more with the excess taken off). A final, and any "
+            "encoded again with its peaks held lower until it is under). A final, and any "
             "background render, also writes <name>.render.json beside its "
             "output: its state, times, steps, memory, loudness and error. "
             "`crf` overrides the mode's default quality (final 18 / preview "
@@ -582,20 +635,82 @@ TOOLS = [
             "t=(Date.now()-(window.VT_T0??0))/1000 (VT_T0 is injected; a "
             "'vt:capture-start' event fires and <html> gets class "
             "'vt-capture' at frame 0). CSS/WAAPI animations need no anchor "
-            "(stepped 0-based automatically). System fonts (Inter, Roboto, "
-            "Comfortaa, Montserrat, Noto, color emoji, JetBrains Mono) are "
-            "available by name; for transparent output leave the page "
-            "background unset."
+            "(stepped 0-based automatically). Plain system fonts (Roboto, "
+            "Noto, color emoji) work by name; for transparent output leave "
+            "the page background unset.\n"
+            "A frame from its time: define window.vtRender(t) and draw the "
+            "frame at t seconds. It may be async, and the picture waits for "
+            "it. A frame may wait for a load or a promise, never for a timer "
+            "(setTimeout, requestAnimationFrame): the clock stands still "
+            "while a frame is drawn. Only the page itself is stepped: an "
+            "iframe's own vtRender is not called. "
+            "The built-in vt object does the same for libraries: "
+            "vt.anime(timeline), vt.three({renderer, scene, camera, update}), "
+            "vt.lottie(player), vt.d3(d3), vt.echarts(chart, option), and "
+            "vt.frame(fn), vt.ready(promise), vt.start(fn), vt.clip.\n"
+            "Libraries ship with the tool. In a module script import them by "
+            "name: 'animejs', 'three', 'three/addons/...', "
+            "'troika-three-text', 'd3', 'echarts', "
+            "'@lottiefiles/dotlottie-web', 'katex'. By a script tag: "
+            "/__kit__/animejs/dist/bundles/anime.umd.min.js, "
+            "/__kit__/d3/dist/d3.min.js, /__kit__/echarts/dist/echarts.min.js, "
+            "and /__kit__/vt-motion.js for the tool's motion helpers "
+            "(vtMotion: eases, springs, staggered entrances, a blur-in, a "
+            "typist, a counter, a camera). Fonts: link "
+            "/__kit__/fonts/<name>/wght.css and use the family's name, every "
+            "axis there: the library by its name in lowercase with hyphens ("
+            + ", ".join(f.key for f in fonts_mod.listing().library()) + "), and "
+            "any other Google Fonts family the same way (fetched once, before "
+            "the capture).\n"
+            "A page that draws with WebGL says so in its head: "
+            "<meta name=\"vt-needs\" content=\"webgl\">. Without that line "
+            "it gets no WebGL. Every workspace file the page shows is loaded "
+            "before the first frame: load it as the page loads, or list it "
+            "in vt.preload([...]). A file not loaded by then is refused and "
+            "named in the answer. A page with its own import map keeps its "
+            "own copy of a library it maps.\n"
+            "An opaque clip is drawn and encoded inside the page, several "
+            "times faster than screenshots. Screenshots take the rest, and "
+            "the answer says why: a transparent WebM, GIF or WebP, a WebGL "
+            "page, a page past 4096 device pixels a side, a page with "
+            "frames, and a page that touches what the fast way does not "
+            "draw: its <html> or <body> (their attributes, styles or "
+            "animations), the scroll, or a style rule like body > div. "
+            "An MP4 or WebM is BT.709 at limited range, tagged so. A GIF or "
+            "WebP is made from RGB and carries no colour tags.\n"
+            "Templates: instead of html, give template and its params "
+            "(list_motion_templates names each template's parameters). "
+            "Size, fps and duration then default to the template's, or to "
+            "the composition's when one is given. The step_label template "
+            "with params.cues and a composition makes a label track: one "
+            "transparent overlay for the whole edit, each label shown during "
+            "its shot. A brand file (default brand.json in the workspace, if "
+            "it exists) sets colours, fonts and the logo of every template."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "html": {"type": "string", "description": "Inline HTML document (preferred)"},
                 "html_path": {"type": "string", "description": "Or: path to an HTML file"},
+                "template": {"type": "string",
+                             "description": "Or: a template by name (list_motion_templates lists them)"},
+                "params": {"type": "object", "description": "The template's parameters"},
+                "brand": {"type": "string",
+                          "description": "A brand file for the template. Default: brand.json in the workspace, if any"},
+                "composition": {"type": "string",
+                                "description": "A composition file: its size, fps and length, and its shot times "
+                                               "for the step label's cues"},
+                "range": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2,
+                          "description": "With a composition: [start, end] of the edit a label track covers, "
+                                         "placed at its start (an edit past 2 minutes takes a track a stretch)"},
                 "width": {"type": "integer", "default": 1920, "description": "Pixels, 16–4096"},
                 "height": {"type": "integer", "default": 1080, "description": "Pixels, 16–4096"},
                 "fps": {"type": "number", "default": 30},
-                "duration": {"type": "number", "description": "Clip length in seconds (0.2–120). REQUIRED."},
+                "duration": {"type": "number",
+                             "description": "Clip length in seconds (0.2–120). REQUIRED, except with a template"},
+                "supersample": {"type": "integer", "enum": [1, 2], "default": 1,
+                                "description": "2 draws the page at twice the size and brings it down: smoother "
+                                               "edges and slow moves, and slower"},
                 "transparent": {"type": "boolean", "default": False,
                                 "description": "Capture alpha (webm/gif/webp keep it; mp4 flattens over 'background')"},
                 "background": {"type": "string", "default": "#000000",
@@ -604,7 +719,7 @@ TOOLS = [
                            "description": "Default: webm when transparent, else mp4"},
                 "output_path": {"type": "string", "description": "Output file path. REQUIRED. " + _OUTPUT_PLACE},
             },
-            "required": ["duration", "output_path"],
+            "required": ["output_path"],
         },
     ),
     Tool(
@@ -624,21 +739,36 @@ TOOLS = [
             "only the files the session may read, so inline any CSS from the "
             "web. file:// references resolve through the agent's workspace, "
             "and an unresolvable one fails before capture. System fonts work "
-            "by name. 'at' freezes any animation at that second. A still's "
-            "clock starts at 0, with no settle and no VT_T0 offset. The "
-            "result is shown inline to the user automatically."
+            "by name. 'at' seeks every CSS and Web Animations animation to "
+            "that second, and the page's vt.frame steps and "
+            "window.vtRender(t) get it. A still's clock starts at 0, with "
+            "no settle and no VT_T0 offset, and is not stepped to 'at': an "
+            "animation driven by timers, Date or requestAnimationFrame shows "
+            "where it stands when the picture is taken. The "
+            "result is shown inline to the user automatically. A template "
+            "and its params work as in render_motion_clip, and 'at' then "
+            "defaults to a moment the template is whole."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "html": {"type": "string", "description": "Inline HTML document (preferred)"},
                 "html_path": {"type": "string", "description": "Or: path to an HTML file"},
+                "template": {"type": "string",
+                             "description": "Or: a template by name (list_motion_templates lists them)"},
+                "params": {"type": "object", "description": "The template's parameters"},
+                "brand": {"type": "string",
+                          "description": "A brand file for the template. Default: brand.json in the workspace, if any"},
+                "composition": {"type": "string",
+                                "description": "A composition file: its size, fps and length, and its shot times "
+                                               "for the step label's cues"},
                 "width": {"type": "integer", "default": 1920, "description": "Pixels, 16–4096"},
                 "height": {"type": "integer", "default": 1080, "description": "Pixels, 16–4096"},
                 "scale": {"type": "number", "default": 1,
                           "description": "Device pixel ratio 1–3 — output is width×scale px (use 2 for thumbnails)"},
-                "at": {"type": "number", "default": 0,
-                       "description": "Freeze animations at this second (rarely needed)"},
+                "at": {"type": "number",
+                       "description": "Freeze animations at this second. Default 0, or with a template a "
+                                      "moment it is whole"},
                 "transparent": {"type": "boolean", "default": False},
                 "format": {"type": "string", "enum": ["png", "jpeg"], "default": "png"},
                 "quality": {"type": "integer", "default": 92, "description": "JPEG quality"},
@@ -709,6 +839,22 @@ TOOLS = [
             "highlight_color, uppercase, font, font_file, bold, italic} · "
             "to_gif {fps, width, start, end} · "
             "to_webp {fps, width, quality, start, end}.\n"
+            "cut_out {start?, end?, alpha?: 'path.webm', smoothing?: 0.7} = a person "
+            "cut out of footage with NO green screen. A model reads every frame "
+            "(about 0.4 s a 1080p frame on a slow CPU), so give it only the span "
+            "you need. The call's output is the MATTE, a gray video where white is "
+            "the person: put it on an overlay clip of the same source as mask "
+            "{video: <the matte>}, with the clip's in at the second the answer "
+            "names. alpha also saves the picture with the matte as its alpha (VP9 "
+            "WebM) for other tools. The alpha file needs far more memory: on a "
+            "default install it is written up to 4K, and a bigger frame is "
+            "refused with the numbers (the matte works at every size). "
+            "cut_out works for a presenter or a walking person on "
+            "a plain or moderate background, and fails on a busy background, on a "
+            "thing that moves in front of the person and on fine hair. Footage shot "
+            "on a green screen: key it in a composition with chromakey and despill "
+            "instead. Give cut_out a call of its own. Use its start and end, never a "
+            "trim before it.\n"
             "Colour: re-encoded outputs are tagged Rec.709 (untagged HD is "
             "declared, 601 and full-range sources converted); HLG/PQ sources "
             "keep their colorimetry and bit depth — no tone-mapping here, "
@@ -727,6 +873,231 @@ TOOLS = [
                 "output_path": {"type": "string", "description": "Optional output path. " + _OUTPUT_PLACE},
             },
             "required": ["path", "operations"],
+        },
+    ),
+    Tool(
+        name="import_media",
+        description=(
+            "Bring media from a link into the workspace. A direct link to a "
+            "video, sound or picture file is downloaded by the tool itself: "
+            "a picture lands as it was served, and video and sound are "
+            "copied stream by stream into a clean file, with no subtitles, "
+            "data or tags. Any other "
+            "link is read as a post on a site (YouTube, Instagram, TikTok, "
+            "Vimeo and many more, through yt-dlp): PUBLIC posts only, with "
+            "no login, no cookies and no browser profile, so a post that "
+            "asks to sign in fails with the site's own words. Limits: 4 GB, "
+            "two hours of media, 30 minutes of download, no live stream, "
+            "one import at a time; from a link that lists several items "
+            "only the first is taken. Links to the local network are "
+            "refused unless an admin turned on \"Local network\" on Video "
+            "Tools' row in Admin, MCP Servers.\n"
+            "conform: true makes an edit intermediate (constant frame rate, "
+            "H.264 CRF 16, AAC 48 kHz) at the media's own size; "
+            "{width, height, fps} of the project fits it inside that size "
+            "(never enlarged, never cropped) at that frame rate. Use it for "
+            "phone and web footage with a changing frame rate before "
+            "cutting it. Without conform the site's own streams are kept, "
+            "in mp4 when players read them there, else mkv.\n"
+            "The answer names the file with its facts, the source, the "
+            "post's author and the license the site names, if any. The tool "
+            "does not check rights: tell the person that they answer for "
+            "the right to use what they import."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "The link: http:// or https://"},
+                "output_path": {"type": "string",
+                                "description": "Where the media goes, e.g. /workspace/videos/source/clip.mp4. "
+                                               "The extension follows what the media is. " + _OUTPUT_PLACE},
+                "conform": {
+                    "description": "true, or {width, height, fps} of the project the media is for",
+                    "anyOf": [
+                        {"type": "boolean"},
+                        {"type": "object", "properties": {
+                            "width": {"type": "integer"}, "height": {"type": "integer"},
+                            "fps": {"type": "number"}}},
+                    ],
+                },
+            },
+            "required": ["url", "output_path"],
+        },
+    ),
+    Tool(
+        name="log_footage",
+        description=(
+            "Read a whole folder of footage once and write it down: the "
+            "first step of an edit from many clips. Per clip: length, "
+            "picture size, frame rate, the shots, the loudness, and where "
+            "speech is likely (a guess from the sound alone: use the "
+            "Transcribe tool for the words). Writes in output_folder, or "
+            "else in the folder: footage-log.md (a table and each clip's "
+            "shots and speech), footage-log.json (the same as data) and, "
+            "when a clip gave frames, footage-log.jpg (one tall contact "
+            "sheet, a row of frames per clip). Each clip's shots and sound "
+            "are also kept beside it, as "
+            "analyze_video does, so a second run and later analyze calls "
+            "reuse them. Reads the folder's own video and sound files, not "
+            "its subfolders, up to 200 clips. A big folder can take the "
+            "call's whole hour: what was not reached is listed, and a "
+            "second run finishes it from the first run's log."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "folder": {"type": "string", "description": "The folder of footage, e.g. /workspace/videos/shoot-day-1"},
+                "output_folder": {"type": "string",
+                                  "description": "Where the log files go when not the folder itself. "
+                                                 + _OUTPUT_PLACE},
+            },
+            "required": ["folder"],
+        },
+    ),
+    Tool(
+        name="check_motion",
+        description=(
+            "Check a motion clip or its page before you show it. A rendered "
+            "clip (path) is read through its frames: a stretch where nothing "
+            "moves (1.5 s or more), a frame 0 of one plain colour (it is the "
+            "thumbnail), and where each scene starts. A page (html, html_path, "
+            "or template with params, as render_motion_clip takes them) is "
+            "captured a few frames a second and its text read as well: text on "
+            "screen for less than its reading time (0.5 s and 0.3 s a word), "
+            "text outside the middle 80% of the frame and graphics outside the "
+            "middle 90%, text of low contrast (under 3:1 for large text, 4.5:1 "
+            "for the rest), and a font the tool lacks. The answer lists each "
+            "problem with its time and writes one sheet of the frames where the "
+            "scenes start (beside the file, or at output_path). A transparent "
+            "page or clip is checked as an overlay, over a dark backdrop."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "A rendered clip (mp4, webm, gif or webp)"},
+                "html": {"type": "string", "description": "Or: a page, inline"},
+                "html_path": {"type": "string", "description": "Or: a page's file"},
+                "template": {"type": "string", "description": "Or: a template by name"},
+                "params": {"type": "object", "description": "The template's parameters"},
+                "brand": {"type": "string", "description": "A brand file for the template"},
+                "composition": {"type": "string", "description": "A composition for the template's size and cues"},
+                "width": {"type": "integer", "default": 1920, "description": "A page's width"},
+                "height": {"type": "integer", "default": 1080, "description": "A page's height"},
+                "fps": {"type": "number", "default": 30},
+                "duration": {"type": "number", "description": "A page's length in seconds"},
+                "transparent": {"type": "boolean", "default": False,
+                                "description": "A page made for a transparent overlay (a template says so itself)"},
+                "output_path": {"type": "string",
+                                "description": "Where the sheet of frames goes (PNG). Needed for an inline page. "
+                                               + _OUTPUT_PLACE},
+            },
+        },
+    ),
+    Tool(
+        name="list_motion_templates",
+        description=(
+            "The motion templates render_motion_clip and render_still take: "
+            "each one's parameters with their kinds, defaults and limits, and "
+            "one picture of them all drawn with sample values in the brand's "
+            "colours. With template: that one at four moments. Fill a "
+            "template's params from the person's words; ask for what a "
+            "required parameter needs when the words do not say it."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "template": {"type": "string", "description": "One template by name"},
+                "params": {"type": "object", "description": "With template: draw it with these parameters"},
+                "brand": {"type": "string", "description": "A brand file. Default: brand.json in the workspace, if any"},
+            },
+        },
+    ),
+    Tool(
+        name="render_scene",
+        description=(
+            "Render a 3D scene, written as JSON in metres, to video. One mechanism, two styles. "
+            "style 'reference' (default): a plain clay blockout a video generator follows for the camera and the "
+            "layout (1280x720, 24 fps, H.264, the shot's length in whole seconds, one camera move a shot, hard "
+            "cuts between shots). style 'showcase': a product or explainer scene with real materials, a studio light with "
+            "soft shadows on a dark floor, an exploded view and labels pinned to parts (1920x1080, 30 fps).\n"
+            "SCENE: {style, size: [w, h], fps, duration (seconds), light: clay|studio|outdoor, hdri, background, "
+            "floor: true|false|{kind: checker|studio|plain, color}, objects: [...], animate: "
+            "[...], explode: {...}, labels: [...], camera: {...}}.\n"
+            "OBJECTS: {id, kind, at: [x, z] on the ground or [x, y, z], rotation: [x, y, z] degrees (or yaw), "
+            "scale, opacity, parent (a group's id), material, color, finish: {roughness, metalness, opacity, ...}, "
+            "hero (its own flat colour in clay), facing (an id it turns to), path: {points: [[x, z], ...], from, "
+            "to} to move along}. An object's origin is the centre of its base. Kinds: box, rounded_box "
+            "(size [w, h, d]), sphere ([diameter]), cylinder, cone, capsule ([diameter, height]), torus, plane "
+            "([w, d]); mannequin {height, pose, action: walk|run} (poses: stand, relax, t_pose, sit, crouch, "
+            "point, wave, think, talk, reach); model {src: a GLB, STL, OBJ, 3MF or PLY file of the workspace, "
+            "or asset: a CC0 prop of the tool's archive, units (STL and 3MF are mm, z up), up: y|z, fit: "
+            "{height|width|length|max: metres}, place: base|file (file keeps an assembly's own coordinates), "
+            "parts: {name: {material, color}}}; group (holds objects by their parent, fit applies to all).\n"
+            "Materials: clay, plastic-matte, plastic-glossy, rubber, metal, metal-brushed, gold, glass, "
+            "half-mirror, board, screen, light, xray, own (a model file's own).\n"
+            "ANIMATE: [{target, prop: position|position.y|rotation|rotation.y|scale|opacity|material|pose, "
+            "keys: [[seconds, value], ...], ease}]: a material key turns an object x-ray (a frosted shell in its own colour) or glass. "
+            "EXPLODE: {target: a group or a model, distance (metres the farthest part moves), axis: y, from, to, "
+            "stagger, fixed: first|last|centre, back: [from, to]}. LABELS (showcase): [{target: 'id' or "
+            "'model/part', text, subtitle, side: right|left, from, to}], each the callout template's ring, line "
+            "and badge in the brand (brand.json in the workspace, or the call's brand file).\n"
+            "CAMERA: {rig, target (an id or [x, y, z]), start: {distance (metres, or \"auto\"), azimuth (0 in "
+            "front, on +z), elevation or height, aim, mm (the lens on a 36 mm sensor), truck, pedestal, pan, "
+            "tilt, roll}, end: {...the numbers that move}, ease, shake: handheld|shoulder|vehicle|impact} or "
+            "{shots: [...] with from/to}. Rigs: static, dolly, push, pull, truck, pedestal, crane, pan, tilt, "
+            "orbit, arc (may also come closer or rise), zoom, dolly_zoom, follow (lag), path (points), keys, free "
+            "(combines moves). A rig makes one move: a shot that moves more is refused unless its rig is free.\n"
+            "PASSES (at most six files a call): beauty, clay, depth (near is white), normal, id (lossless, with "
+            "an .ids.json), pose (OpenPose skeletons of the mannequins), camera_path (from above). camera_json "
+            "writes the camera of every frame; glb writes <name>.scene.glb, the scene with its moves for Blender "
+            "(its lens is the first frame's). Every output lands only when all are made: a call that runs out of "
+            "time writes nothing, so render fewer passes or a shorter scene. Run "
+            "validate_scene first: it measures the scene and returns a contact sheet. Every file the scene "
+            "names is resolved before the render, and the page reaches no network. A scene draws a million "
+            "triangles at most, every object counted: a model shown twice counts twice."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "scene": {"type": "object", "description": "The scene as JSON (or give scene_path)"},
+                "scene_path": {"type": "string", "description": "Or: a .json file of the scene. A model's "
+                               "relative src is beside it."},
+                "style": {"type": "string", "enum": ["reference", "showcase"],
+                          "description": "Overrides the scene's style"},
+                "passes": {"type": "array", "items": {"type": "string", "enum": [
+                    "beauty", "clay", "depth", "normal", "id", "pose", "camera_path"]},
+                    "description": "Default: clay for a reference, beauty for a showcase"},
+                "camera_json": {"type": "boolean", "default": False},
+                "glb": {"type": "boolean", "default": False},
+                "brand": {"type": "string",
+                          "description": "A brand file for the labels. Default: brand.json in the workspace, if any"},
+                "output_path": {"type": "string", "description": "The clip's .mp4. With several passes each is "
+                                "<name>.<pass>.mp4 beside it. REQUIRED. " + _OUTPUT_PLACE},
+            },
+            "required": ["output_path"],
+        },
+    ),
+    Tool(
+        name="validate_scene",
+        description=(
+            "Check a 3D scene before render_scene: every fault of its format at once, each object's real size "
+            "and a model's part names, warnings (the subject lost or tiny in the frame, the camera inside an "
+            "object, an object floating or two sunk into each other, a figure of an odd height, several camera "
+            "moves fused in one shot, a move too fast for a video generator, a reference outside what most "
+            "generators take), the shots with their seconds, and a contact sheet: six stills of the clip and the "
+            "camera's path from above, shown inline to the user. Look at it, fix, then render."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "scene": {"type": "object", "description": "The scene as JSON (or give scene_path)"},
+                "scene_path": {"type": "string", "description": "Or: a .json file of the scene"},
+                "style": {"type": "string", "enum": ["reference", "showcase"]},
+                "brand": {"type": "string",
+                          "description": "A brand file for the labels. Default: brand.json in the workspace, if any"},
+                "output_path": {"type": "string", "description": "The contact sheet's .png. Default: beside "
+                                "scene_path as <name>.sheet.png. " + _OUTPUT_PLACE},
+            },
         },
     ),
 ]
@@ -766,6 +1137,12 @@ HANDLERS = {
     "track_object": "track:handle_track_object",
     "render_motion_clip": "motion:handle_render_motion_clip",
     "render_still": "motion:handle_render_still",
+    "import_media": "ingest.importer:handle_import_media",
+    "log_footage": "ingest.footage:handle_log_footage",
+    "check_motion": "motion_engine.check:handle_check_motion",
+    "list_motion_templates": "motion:handle_list_motion_templates",
+    "render_scene": "motion_engine.scene_render:handle_render_scene",
+    "validate_scene": "motion_engine.scene_render:handle_validate_scene",
 }
 
 
@@ -845,8 +1222,15 @@ def make_app() -> Starlette:
 
     @asynccontextmanager
     async def lifespan(app):
+        import jobs
         async with session_manager.run():
-            yield
+            try:
+                yield
+            finally:
+                # Before uvicorn passes the stop signal on: under the
+                # entrypoint the server is not the container's first
+                # process, and the signal ends it at once.
+                await jobs.stop_all()
 
     return Starlette(
         routes=[
@@ -864,5 +1248,8 @@ starlette_app = make_app()
 
 if __name__ == "__main__":
     fix_write_root()
+    fonts_mod.use_fontconfig()
     logger.info(f"Video-Tools MCP starting on port {MCP_PORT}")
-    uvicorn.run(starlette_app, host="0.0.0.0", port=MCP_PORT, log_level="info")
+    # A connection still open after 3 s of a stop is closed, so the jobs'
+    # records and reports are written inside docker's 10 s.
+    uvicorn.run(starlette_app, host="0.0.0.0", port=MCP_PORT, log_level="info", timeout_graceful_shutdown=3)

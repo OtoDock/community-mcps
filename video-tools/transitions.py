@@ -1,4 +1,4 @@
-"""Wow transition presets (social pack).
+"""Transition presets: styled hard cuts and moving joins.
 
 Two families:
 - CUT presets (PRESETS): edge treatments around a genuine HARD CUT — a
@@ -15,19 +15,21 @@ Pure string builders; the compiler owns placement (after the grade,
 before the format tail).
 """
 
+import math
+
 from fftools import _f
 
 PRESETS = ("whip_pan", "zoom_punch", "flash_cut", "glitch", "spin", "shake",
            "zoom_out", "zoom_in")
 
 # Overlapping presets (normal xfade timeline semantics — the clips overlap
-# by D). The whips ride an xfade slide core with blur edge treatments on
-# both clip chains. luma_wipe is a structural maskedmerge join built by the
+# by D). The whips are a structural strip join with their own motion blur
+# (``STRIPS``). luma_wipe is a structural maskedmerge join built by the
 # compiler: the incoming scene grows through the OUTGOING frame's brightest
-# shapes. (An xfade custom-expr version was tried first — per-plane exprs
-# can't key chroma on luma, and per-channel RGB thresholds separate on
-# saturated areas → purple/orange casts, seen on real footage. The
-# maskedmerge mask converts gray→gbrp, so every channel wipes together.)
+# shapes. (An xfade custom expression cannot do it: per-plane exprs can't
+# key chroma on luma, and per-channel RGB thresholds separate on saturated
+# areas → purple/orange casts. The maskedmerge mask converts gray→gbrp, so
+# every channel wipes together.)
 XFADE_PRESETS = ("whip_left", "whip_right", "luma_wipe", "defocus")
 # defocus: a crossfade while the outgoing shot blurs out and the incoming one
 # comes into focus, the blur stepped over the whole overlap.
@@ -45,48 +47,127 @@ def is_xfade_preset(name) -> bool:
 
 
 def needs_rgb(ttype) -> bool:
-    """Whips run their custom expr in gbrp: every plane is full-size, so
-    the per-plane W matches the wrap arithmetic (yuv chroma planes are
-    half-width and would wrap out of phase — color smear at the seam)."""
-    return ttype in ("whip_left", "whip_right")
+    """The joins that blend on full-size planes, which the memory estimate
+    holds as such: the strips (whips, slides), the wipes and zoomin in planar
+    4:4:4, luma_wipe in planar RGB."""
+    return is_strip(ttype) or ttype in WIPES or ttype in ("luma_wipe", "zoomin")
 
 
-def _whip_expr(direction: str) -> str:
-    """Adjacent-strip whip: the two shots
-    are one continuous strip — whip_left rushes the frame LEFT and the
-    next shot slides in attached on the right (whip_right mirrors). The
-    pan covers exactly one frame-width on the eased slow-fast-slow ramp,
-    and the seam between the shots is a FEATHERED blend band (5% of
-    width), not a hard line — the dblur edge ramps then bury it.
-    (v1 wrapped the SAME frame around Premiere-Offset style, so the old
-    clip re-entered instead of the next one — wrong concept.)
+# Strip joins: the two overlap pieces side by side (or one above the other)
+# as one strip, a crop sliding one frame along it on an ease that starts and
+# ends at rest, and a motion blur on the result as long as the strip travels
+# over each frame times the shutter (so it peaks where the move is fastest and
+# is gone at rest). The compiler builds them structurally
+# (``compiler._fold_strip``) in planar 4:4:4. A whip is a camera whip: a heavy
+# blur. ffmpeg's own slides move at one speed with no blur and a hard seam;
+# here the same names are a push, eased, with a light blur.
+#   name: (axis, the next shot comes from the far end, shutter)
+# whip_left pans the camera left: the content slides right and the next shot
+# comes in from the left (whip_right mirrors). slideleft moves the content
+# left (the next shot comes in from the right), as ffmpeg's does.
+WHIP_SHUTTER = 1.0
+SLIDE_SHUTTER = 0.5
+STRIPS = {
+    "whip_right": ("x", True, WHIP_SHUTTER), "whip_left": ("x", False, WHIP_SHUTTER),
+    "slideleft": ("x", True, SLIDE_SHUTTER), "slideright": ("x", False, SLIDE_SHUTTER),
+    "slideup": ("y", True, SLIDE_SHUTTER), "slidedown": ("y", False, SLIDE_SHUTTER),
+}
+# ffmpeg's dblur: a radius r spreads an edge over 3.27 r (10 to 90%); a box
+# blur of length L over 0.8 L. So a box of L pixels is a radius of 0.245 L.
+DBLUR_PER_PIXEL = 0.245
 
-    Everything is INLINED: st()/ld() in a per-pixel xfade expr share one
-    variable store across the filter's threads — a data race that renders
-    as full-frame static (seen in production). Per-frame exprs (zoompan)
-    can keep st/ld; per-pixel exprs cannot."""
-    # xfade's P runs 1 → 0 (1 at the transition START — the documented
-    # dissolve is 'A*P+B*(1-P)'), so progress is (1-P). Using P directly
-    # played the whip BACKWARD: snap to B, slide back to A, snap to B —
-    # the other clip appeared immediately, then everything slid in
-    # reverse order.
-    e = "((1-P)*(1-P)*(3-2*(1-P)))"
-    # Direction = the CAMERA pan:
-    # whip_left pans left → content slides right → the next shot is
-    # attached on the LEFT and slides in from there; whip_right mirrors.
-    if direction == "left":
-        xs = f"(X-W*{e})"                       # strip [B | A], slide right
-        mix = f"clip((0-{xs})/(W*0.05)+0.5,0,1)"
-        ca = f"clip({xs},0,W-1)"
-        cb = f"clip({xs}+W,0,W-1)"
+
+def is_strip(name) -> bool:
+    return isinstance(name, str) and name in STRIPS
+
+
+def strip_ease(q: float) -> float:
+    """The strip's position (0 to 1) at progress ``q`` (0 to 1): in-out
+    cubic, slow, fast, slow, three times the mean speed at the middle.
+    ``_ease_expr`` computes the same in the crop."""
+    q = min(1.0, max(0.0, q))
+    return 4 * q ** 3 if q < 0.5 else 1 - (2 - 2 * q) ** 3 / 2
+
+
+def _ease_expr(q: str) -> str:
+    return f"if(lt({q},0.5),4*pow({q},3),1-pow(2-2*{q},3)/2)"
+
+
+def strip_layout(name: str) -> tuple[str, bool]:
+    """(``hstack`` or ``vstack``, the incoming piece first)."""
+    axis, far, _ = STRIPS[name]
+    return ("hstack" if axis == "x" else "vstack"), not far
+
+
+def strip_crop(name: str, tdur: float, w: int, h: int) -> str:
+    """The crop over the strip. ``t`` is the overlap's own time from 0:
+    frame k of n shows progress k/n, as xfade's does."""
+    axis, far, _ = STRIPS[name]
+    e = _ease_expr(f"clip(t/{_f(tdur)},0,1)")
+    size = w if axis == "x" else h
+    pos = f"{size}*{e}" if far else f"{size}-{size}*{e}"
+    return (f"crop=w={w}:h={h}:x='{pos}':y=0" if axis == "x"
+            else f"crop=w={w}:h={h}:x=0:y='{pos}'")
+
+
+def strip_blur(name: str, tdur: float, w: int, h: int, fps: float) -> list[str]:
+    """One directional blur a frame of the overlap (``t`` from 0), as long
+    as the strip travels over that frame (centred on it) times the shutter."""
+    axis, _, shutter = STRIPS[name]
+    size = w if axis == "x" else h
+    n = max(1, round(tdur * fps))
+    out = []
+    for k in range(n):
+        travel = size * (strip_ease((k + 0.5) / n) - strip_ease((k - 0.5) / n))
+        r = round(DBLUR_PER_PIXEL * shutter * travel * 2) / 2
+        if r < 1:
+            continue
+        out.append(f"dblur=angle={0 if axis == 'x' else 90}:radius={_f(r)}"
+                   f":enable='between(t,{_f(round((k - 0.5) / fps, 6))},{_f(round((k + 0.5) / fps, 6))})'")
+    return out
+
+
+# zoomin: ffmpeg's own zooms into the centre pixel of the outgoing shot, so
+# its middle frames are one flat colour. Ours pushes the outgoing shot in to
+# ZOOM_DISSOLVE times, speeding up, with a blur that grows with the push,
+# while the next shot fades in over it (``compiler._fold_zoom_dissolve``).
+ZOOM_DISSOLVE = 1.6
+
+
+def zoom_dissolve_filters(tdur: float, w: int, h: int, fps: float) -> list[str]:
+    """The outgoing overlap piece pushing in: zoompan on an eased-in zoom
+    (``on`` counts its frames from 0), and a stepped blur that grows with it."""
+    n = max(1, round(tdur * fps))
+    q = f"min(on/{n},1)"
+    z = f"1+{_f(ZOOM_DISSOLVE - 1)}*{q}*{q}"
+    return [_zoompan(z, w, h, fps),
+            *_blur_steps([(tdur * 0.4, tdur * 0.6, 1.5), (tdur * 0.6, tdur * 0.8, 3),
+                          (tdur * 0.8, tdur + 1.0 / fps, 5)])]
+
+
+# The wipes: ffmpeg's own move a hard edge at one speed. Ours ease it as the
+# slides do and soften it over WIPE_SOFT of the frame, starting and ending
+# with the edge just off the frame so the first and last frames are one shot
+# each. name: (axis, the next shot appears at the far end, i.e. right or
+# bottom). They run in planar 4:4:4: the expression reads X against W, and a
+# 4:2:0 frame's colour planes are half as wide (``needs_rgb``).
+WIPES = {"wipeleft": ("x", True), "wiperight": ("x", False),
+         "wipeup": ("y", True), "wipedown": ("y", False)}
+WIPE_SOFT = 0.06
+
+
+def _wipe_expr(name: str) -> str:
+    axis, far = WIPES[name]
+    pos, size = ("X", "W") if axis == "x" else ("Y", "H")
+    e = _ease_expr("(1-P)")
+    band = f"({size}*{WIPE_SOFT})"
+    if far:     # the next shot from the far end: the edge travels from there
+        edge = f"(({size}+{band})*(1-{e})-{band}/2)"
+        mix = f"clip(({pos}-{edge})/{band}+0.5,0,1)"
     else:
-        xs = f"(X+W*{e})"                       # strip [A | B], slide left
-        mix = f"clip(({xs}-W)/(W*0.05)+0.5,0,1)"
-        ca = f"clip({xs},0,W-1)"
-        cb = f"clip({xs}-W,0,W-1)"
-    a = f"if(eq(PLANE,0),a0({ca},Y),if(eq(PLANE,1),a1({ca},Y),a2({ca},Y)))"
-    b = f"if(eq(PLANE,0),b0({cb},Y),if(eq(PLANE,1),b1({cb},Y),b2({cb},Y)))"
-    return f"(1-{mix})*{a}+{mix}*{b}"
+        edge = f"(({size}+{band})*{e}-{band}/2)"
+        mix = f"clip(({edge}-{pos})/{band}+0.5,0,1)"
+    return f"A*(1-{mix})+B*{mix}"
 
 
 # Our names whose ffmpeg xfade differs: ``dissolve`` is the crossfade people
@@ -95,15 +176,33 @@ def _whip_expr(direction: str) -> str:
 XFADE_NAMES = {"dissolve": "fade", "pixel_dissolve": "dissolve", "defocus": "fade"}
 
 
+# A dip to a colour: the outgoing shot fades to it over the first half and
+# the next shot fades up from it over the second, each half eased. ffmpeg's
+# own fadeblack and fadewhite reach the colour within the first fifth (a
+# frame or two, a cut to black) and spend the rest fading the next shot in.
+# The colour by plane on the timeline's limited-range YUV.
+DIPS = {"fadeblack": (16, 128), "fadewhite": (235, 128)}
+
+
+def _dip_expr(name: str) -> str:
+    luma, chroma = DIPS[name]
+    c = f"if(eq(PLANE,0),{luma},{chroma})"
+    q = "(1-P)"
+    down = f"(2*{q})*(2*{q})*(3-4*{q})"                       # smoothstep(2q)
+    up = f"(2*{q}-1)*(2*{q}-1)*(3-2*(2*{q}-1))"               # smoothstep(2q-1)
+    return f"if(lt({q},0.5),A+({c}-A)*{down},{c}+(B-{c})*{up})"
+
+
 def xfade_option(ttype: str, tdur: float, offset: float) -> str:
-    """The fold's xfade filter string for a transition type — plain xfade
-    names pass through; whips become the wrap-around custom expr (the
-    compiler wraps them in gbrp — see needs_rgb). (luma_wipe never
-    reaches here — the compiler builds its maskedmerge join
+    """The fold's xfade filter string for a transition type: plain xfade
+    names pass through, ours by ``XFADE_NAMES``, the dips as ``_dip_expr``.
+    (The strips and luma_wipe never reach here: the compiler builds them
     structurally.)"""
-    if ttype in ("whip_left", "whip_right"):
-        expr = _whip_expr("left" if ttype == "whip_left" else "right")
-        return (f"xfade=transition=custom:expr='{expr}'"
+    if ttype in DIPS:
+        return (f"xfade=transition=custom:expr='{_dip_expr(ttype)}'"
+                f":duration={_f(tdur)}:offset={_f(offset)}")
+    if ttype in WIPES:
+        return (f"xfade=transition=custom:expr='{_wipe_expr(ttype)}'"
                 f":duration={_f(tdur)}:offset={_f(offset)}")
     return (f"xfade=transition={XFADE_NAMES.get(ttype, ttype)}:duration={_f(tdur)}"
             f":offset={_f(offset)}")
@@ -140,6 +239,63 @@ def _mirror_zoom(z_expr: str, w: int, h: int, fps: float) -> list[str]:
             _zoompan(z_expr, w, h, fps)]
 
 
+# spin turns the frame by up to this many radians either side of the cut.
+SPIN_ANGLE = 0.6
+
+
+def _turned(angle: str, w: int, h: int, window: str) -> list[str]:
+    """Turn the frame by ``angle`` (an expression of t) inside ``window``
+    with mirrored surroundings, never black corners: pad by the margin a
+    turn of SPIN_ANGLE needs (about twice the pixels), mirror the frame into
+    it and turn only inside the window, then crop the frame back."""
+    import math
+    c, s = math.cos(SPIN_ANGLE), math.sin(SPIN_ANGLE)
+    mx = 2 * math.ceil((w * c + h * s - w) / 4) + 2
+    my = 2 * math.ceil((w * s + h * c - h) / 4) + 2
+    return [f"pad={w + 2 * mx}:{h + 2 * my}:{mx}:{my}:color=black",
+            f"fillborders=left={mx}:right={mx}:top={my}:bottom={my}:mode=mirror"
+            f":enable='{window}'",
+            f"rotate=a='{angle}':c=black:enable='{window}'",
+            f"crop={w}:{h}:{mx}:{my}"]
+
+
+# whip_pan: around a hard cut the picture travels PAN_TRAVEL of its width on
+# each side, the outgoing shot speeding up into the cut, the incoming one
+# slowing from the same speed, through mirrored surroundings; the blur is as
+# long as the travel over each frame (WHIP_SHUTTER).
+PAN_TRAVEL = 0.5
+
+
+def _panned(w: int, h: int, fps: float, half: float, t0: float, *,
+            arriving: bool) -> list[str]:
+    """A sideways whip on one side of a cut, the content moving left (the
+    camera pans right), in ``[t0, t0 + half]`` of the clip's own time: the
+    frame padded by the travel and mirrored into it, a crop sliding over it,
+    a blur a frame. Leaving, the crop speeds up from rest (q²); arriving, it
+    slows to rest (1-(1-q)²): the speed is the same either side of the cut."""
+    travel = 2 * math.ceil(PAN_TRAVEL * w / 2)
+    q = f"clip((t-{_f(t0)})/{_f(half)},0,1)"
+    pos = (f"{travel}-{travel}*(1-{q})*(1-{q})" if arriving
+           else f"{travel}+{travel}*{q}*{q}")
+    window = f"between(t,{_f(t0)},{_f(t0 + half)})"
+    out = [f"pad={w + 2 * travel}:{h}:{travel}:0:color=black",
+           f"fillborders=left={travel}:right={travel}:mode=mirror:enable='{window}'",
+           f"crop={w}:{h}:x='if({window},{pos},{travel})':y=0"]
+    # One blur a frame of the clip's own grid inside the window, as long as
+    # the crop moves over that frame (its speed there, 2·travel·q/half or
+    # 2·travel·(1-q)/half a second); windows of half a frame either side, so
+    # no frame falls in two.
+    for m in range(math.ceil(t0 * fps - 1e-6), math.floor((t0 + half) * fps + 1e-6) + 1):
+        q = min(1.0, max(0.0, (m / fps - t0) / half))
+        speed = 2 * travel * ((1 - q) if arriving else q) / half
+        r = round(DBLUR_PER_PIXEL * WHIP_SHUTTER * speed / fps * 2) / 2
+        if r >= 1:
+            out.append(f"dblur=angle=0:radius={_f(r)}"
+                       f":enable='between(t,{_f(round((m - 0.5) / fps, 6))},"
+                       f"{_f(round((m + 0.5) / fps, 6))})'")
+    return out
+
+
 def _eased(q_expr: str) -> str:
     """Store smoothstep(clip(q)) in ld(0): slow → fast → slow. For ramps
     that live entirely inside ONE window (the whip). Callers append the
@@ -157,11 +313,11 @@ def _ease_out(q_expr: str) -> str:
     """Decelerate: max at the window start → rest. The incoming side of a
     split ramp — together with _ease_in the speed is one continuous bell
     across the cut, not fast-STOP-fast (the visible 'bump' when
-    both sides ran full smoothstep)."""
+    both sides run full smoothstep)."""
     return f"st(0,{q_expr});st(0,1-(1-ld(0))*(1-ld(0)))"
 
 
-# Zoom timing split (tuned by review): the MIRRORED phase is the giveaway,
+# Zoom timing split: the MIRRORED phase is the giveaway,
 # so it gets less of the duration than the clean phase. zoom_in mirrors on
 # the incoming side (head short); zoom_out mirrors on the outgoing (tail
 # short). (tail_frac, head_frac) of the transition duration.
@@ -204,11 +360,10 @@ def head_filters(preset: str, d: float, w: int, h: int, fps: float,
         return [f"eq=brightness={_f(0.9 * s)}:enable='lt(t,{_f(f1)})'",
                 f"eq=brightness={_f(0.45 * s)}"
                 f":enable='between(t,{_f(f1)},{_f(2 * f1)})'"]
-    if preset in ("whip_pan", "whip_left", "whip_right"):
-        step = half / 3.0
-        return [f"dblur=angle=0:radius={_f(r)}"
-                f":enable='between(t,{_f(i * step)},{_f((i + 1) * step)})'"
-                for i, r in enumerate((18, 11, 5))]
+    if preset in ("whip_left", "whip_right"):
+        return []  # the move and its blur are the join's own (STRIPS)
+    if preset == "whip_pan":
+        return _panned(w, h, fps, half, 0.0, arriving=True)
     if preset == "luma_wipe":
         return []  # the reveal is entirely in the xfade core
     if preset == "defocus":
@@ -230,10 +385,10 @@ def head_filters(preset: str, d: float, w: int, h: int, fps: float,
             f"noise=alls=30:allf=t+u:enable='lt(t,{_f(d)})'",
         ]
     if preset == "spin":
-        a = f"if(lt(t,{_f(half)}),pow(1-t/{_f(half)},2)*0.6,0)"
-        return [f"rotate=a='{a}':c=black",
-                f"gblur=sigma=9:enable='lt(t,{_f(half * 0.6)})'",
-                f"gblur=sigma=3:enable='between(t,{_f(half * 0.6)},{_f(half)})'"]
+        a = f"if(lt(t,{_f(half)}),pow(1-t/{_f(half)},2)*{_f(SPIN_ANGLE)},0)"
+        return (_turned(a, w, h, f"lte(t,{_f(half)})")
+                + [f"gblur=sigma=9:enable='lt(t,{_f(half * 0.6)})'",
+                   f"gblur=sigma=3:enable='between(t,{_f(half * 0.6)},{_f(half)})'"])
     if preset == "shake":
         # Impact shake: zoom + offset decay smoothly to exactly 1.0/0 — no
         # pop when the effect ends. Deterministic (incommensurate sines).
@@ -270,11 +425,10 @@ def tail_filters(preset: str, d: float, w: int, h: int, fps: float,
         s = _flash_sign(opts)
         return [f"eq=brightness={_f(0.35 * s)}"
                 f":enable='gte(t,{_f(clip_dur - f1)})'"]
-    if preset in ("whip_pan", "whip_left", "whip_right"):
-        step = half / 3.0
-        return [f"dblur=angle=0:radius={_f(r)}"
-                f":enable='between(t,{_f(t0 + i * step)},{_f(t0 + (i + 1) * step)})'"
-                for i, r in enumerate((5, 11, 18))]
+    if preset in ("whip_left", "whip_right"):
+        return []
+    if preset == "whip_pan":
+        return _panned(w, h, fps, half, t0, arriving=False)
     if preset == "luma_wipe":
         return []
     if preset == "defocus":
@@ -287,10 +441,10 @@ def tail_filters(preset: str, d: float, w: int, h: int, fps: float,
         return [f"rgbashift=rh={round(w * 0.004)}:bv=-{round(w * 0.003)}"
                 f":enable='gte(t,{_f(clip_dur - f2)})'"]
     if preset == "spin":
-        a = f"if(gte(t,{_f(t0)}),-pow((t-{_f(t0)})/{_f(half)},2)*0.6,0)"
-        return [f"rotate=a='{a}':c=black",
-                f"gblur=sigma=3:enable='between(t,{_f(t0)},{_f(t0 + half * 0.4)})'",
-                f"gblur=sigma=9:enable='gte(t,{_f(t0 + half * 0.4)})'"]
+        a = f"if(gte(t,{_f(t0)}),-pow((t-{_f(t0)})/{_f(half)},2)*{_f(SPIN_ANGLE)},0)"
+        return (_turned(a, w, h, f"gte(t,{_f(t0)})")
+                + [f"gblur=sigma=3:enable='between(t,{_f(t0)},{_f(t0 + half * 0.4)})'",
+                   f"gblur=sigma=9:enable='gte(t,{_f(t0 + half * 0.4)})'"])
     if preset == "shake":
         return []  # impact shake lives entirely on the incoming side
     if preset in ("zoom_out", "zoom_in"):

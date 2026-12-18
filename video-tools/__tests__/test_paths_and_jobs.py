@@ -874,8 +874,18 @@ def test_the_blurs_encode_holds_the_gate_and_ends_on_a_cancel(monkeypatch, tmp_p
         threading.Event().wait(0.05)
         return [(0, 0, 8, 8)]
 
+    claims: list = []
+    real_run = track.heavy_run
+
+    def heavy(claim=None):
+        claims.append(claim)
+        return real_run(claim)
+    monkeypatch.setattr(track, "heavy_run", heavy)
+
     async def main():
-        task = asyncio.create_task(track.render_blurred(str(src), str(out), boxes_at, True))
+        info = await fftools.probe(str(src))
+        children.clear()
+        task = asyncio.create_task(track.render_blurred(str(src), str(out), boxes_at, info))
         while not started.is_set():
             await asyncio.sleep(0.02)
         task.cancel()
@@ -884,8 +894,9 @@ def test_the_blurs_encode_holds_the_gate_and_ends_on_a_cancel(monkeypatch, tmp_p
         assert fftools._gate.held == 0
     asyncio.run(main())
     assert held and set(held) == {1}
-    assert children and all(p.poll() is not None for p in children)
+    assert len(children) == 2 and all(p.poll() is not None for p in children)
     assert not out.exists() and not list(tmp_path.glob(".blurred.mp4.*"))
+    assert claims == [track.blur_claim(320, 180, "yuv420p")]
 
 # ── update_clip's flat form, the timeline as data ────────────────────────
 
@@ -1078,11 +1089,23 @@ def test_the_busy_route_answers_whether_a_job_waits_or_runs(fresh_jobs):
 
 def test_the_manifest_declares_it_and_names_the_platform_its_paths_need():
     """1.7.0 is the first platform whose resolve-path names the session's
-    agent, which every path check here needs; 1.9.1 installs keep it."""
+    agent, which every path check here needs."""
     root = Path(__file__).parent.parent
     manifest = json.loads((root / "manifest.json").read_text())
     assert manifest["server"]["busy_endpoint"] == "/busy"
     assert manifest["platform_min_version"] == "1.7.0"
+
+
+def test_every_always_loaded_skill_fits_the_platforms_cap():
+    """The platform loads a catalog tool's always skill only up to 4,500
+    bytes (`mcp_manifest_parse.ALWAYS_MAX_BYTES`); a longer one is quietly
+    loaded on demand, and the card then reaches no chat."""
+    root = Path(__file__).parent.parent
+    manifest = json.loads((root / "manifest.json").read_text())
+    always = [s for s in manifest["skills"] if s["loading"] == "always"]
+    assert always
+    for skill in always:
+        assert len((root / skill["file"]).read_bytes()) <= 4500, skill["file"]
 
 
 def test_the_catalog_lists_the_manifest_version():
@@ -1633,21 +1656,25 @@ def test_a_run_the_system_ends_for_memory_says_what_to_do(monkeypatch, tmp_path)
 
 
 def test_a_stuck_read_in_colour_matching_ends(monkeypatch, tmp_path):
-    """Each frame's decode has its own limit, and one that never ends reads
-    like an unreadable frame: no frame at all is a plain error."""
+    """Each frame's decode has its own limit (a pass over several frames
+    their sum), and one that never ends reads like an unreadable frame: no
+    frame at all is a plain error."""
     import colormatch
     import fftools
 
     async def probe(path):
         return {"streams": [{"codec_type": "video", "width": 320, "height": 180}]}
 
+    limits = []
+
     async def stuck(args, **kw):
-        assert kw.get("timeout") == colormatch._FRAME_TIMEOUT_S
+        limits.append(kw.get("timeout"))
         raise fftools.FFmpegTimeout("ffmpeg timed out after 60s")
     monkeypatch.setattr(fftools, "probe", probe)
     monkeypatch.setattr(fftools, "run_ffmpeg", stuck)
     with pytest.raises(ValueError, match="could not read frames"):
         asyncio.run(colormatch._grab_frames(str(tmp_path / "x.mp4"), [0.2, 0.4]))
+    assert limits == [2 * colormatch._FRAME_TIMEOUT_S] + [colormatch._FRAME_TIMEOUT_S] * 2
 
 
 def test_a_job_past_its_ceiling_fails_and_frees_the_tool(monkeypatch, tmp_path):

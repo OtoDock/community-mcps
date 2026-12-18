@@ -5,6 +5,9 @@ HTTP, waits until the step under test runs, and closes the connection. Within
 2 s no ffmpeg is left, the hidden file is gone, the scratch folder is
 removed, and the memory gate is free, so the next render starts at once. A
 background render is not the call's own: closing its call does not stop it.
+The tool keeps its scratch in a temp folder of this module's own, and only
+that folder is read: another run's renders in the shared one are not
+leftovers of these calls.
 
 The step is told apart by a stand-in for ffmpeg: it writes the step's name to
 a log and, for the step under test only, waits before it becomes the real
@@ -119,6 +122,8 @@ def tool(tmp_path_factory):
     outside = tmp_path_factory.mktemp("cancel")
     work = outside / "mount"
     work.mkdir()
+    temp = outside / "tmp"
+    temp.mkdir()
     log = outside / "steps.log"
     stand_in = outside / "ffmpeg"
     stand_in.write_text(STAND_IN.format(python=sys.executable, steps=STEPS, log=str(log),
@@ -140,6 +145,8 @@ def tool(tmp_path_factory):
         patch.setattr(module, "_resolve_path", same_path)
     patch.setattr(fftools, "FFMPEG", str(stand_in))
     patch.setenv("VIDEOTOOLS_WRITE_ROOT", str(work))
+    patch.setattr(tempfile, "tempdir", str(temp))
+    patch.setenv("TMPDIR", str(temp))
     port = _free_port()
     srv = uvicorn.Server(uvicorn.Config(server.make_app(), host="127.0.0.1", port=port,
                                         log_level="warning"))
@@ -147,7 +154,8 @@ def tool(tmp_path_factory):
     thread.start()
     while not srv.started:
         time.sleep(0.05)
-    yield {"url": f"http://127.0.0.1:{port}/mcp/", "log": log, "work": work, "src": src, "long": long}
+    yield {"url": f"http://127.0.0.1:{port}/mcp/", "log": log, "work": work, "src": src, "long": long,
+           "temp": temp}
     srv.should_exit = True
     thread.join(10)
     patch.undo()
@@ -214,18 +222,17 @@ async def _hang_up_at(tool, step: str, name: str, arguments: dict) -> dict[int, 
         os.environ.pop("VT_SLOW_STEP", None)
 
 
-def _settled(out: Path, scratch_before: set) -> tuple[list, list, list, int]:
-    temp = Path(tempfile.gettempdir())
+def _settled(temp: Path, out: Path, scratch_before: set) -> tuple[list, list, list, int]:
     scratch = sorted(set(temp.glob("vt-render-*")) - scratch_before)
     partials = sorted(out.parent.glob(f".{out.name}.*.partial"))
     return _children(), partials, scratch, fftools._gate.held
 
 
-def _assert_all_stopped(out: Path, scratch_before: set, running: dict[int, str]) -> None:
+def _assert_all_stopped(temp: Path, out: Path, scratch_before: set, running: dict[int, str]) -> None:
     assert running, "nothing ran when the caller hung up"
     deadline = time.monotonic() + 2.0
     while True:
-        children, partials, scratch, held = _settled(out, scratch_before)
+        children, partials, scratch, held = _settled(temp, out, scratch_before)
         children += _alive(running)
         if not (children or partials or scratch or held) or time.monotonic() > deadline:
             break
@@ -244,12 +251,12 @@ RENDER_STEPS = ["stab", "slowmo", "match", "loudness", "audio", "window", "join"
 def test_a_render_stops_at_each_step_when_its_caller_hangs_up(tool, monkeypatch, step):
     path = _composition(tool, f"render-{step}")
     out = tool["work"] / f"out-{step}.mp4"
-    before = set(Path(tempfile.gettempdir()).glob("vt-render-*"))
+    before = set(tool["temp"].glob("vt-render-*"))
     # A small budget: the render splits into windows at its cuts, and joins them.
     monkeypatch.setenv("VIDEO_TOOLS_RENDER_BUDGET_MB", "1")
     running = asyncio.run(_hang_up_at(tool, step, "render_composition",
                                       {"path": str(path), "mode": "final", "output_path": str(out)}))
-    _assert_all_stopped(out, before, running)
+    _assert_all_stopped(tool["temp"], out, before, running)
 
 
 def test_a_render_waiting_at_the_gate_leaves_it_when_its_caller_hangs_up(tool):
@@ -257,7 +264,7 @@ def test_a_render_waiting_at_the_gate_leaves_it_when_its_caller_hangs_up(tool):
     it leaves the line without a trace."""
     path = _composition(tool, "queued")
     out = tool["work"] / "out-queued.mp4"
-    before = set(Path(tempfile.gettempdir()).glob("vt-render-*"))
+    before = set(tool["temp"].glob("vt-render-*"))
     gate = fftools._gate
     held, claimed = gate.held, gate.claimed
     gate.held, gate.claimed = fftools.MAX_RENDERS, fftools.render_budget_bytes()
@@ -267,7 +274,7 @@ def test_a_render_waiting_at_the_gate_leaves_it_when_its_caller_hangs_up(tool):
     finally:
         gate.held, gate.claimed = held, claimed
     assert not _children() and not out.exists()
-    assert not set(Path(tempfile.gettempdir()).glob("vt-render-*")) - before
+    assert not set(tool["temp"].glob("vt-render-*")) - before
 
 
 async def _hang_up_waiting(tool, path: Path, out: Path) -> None:
@@ -338,8 +345,11 @@ def test_a_background_render_is_not_stopped_by_its_call_ending(tool, monkeypatch
                 "render_composition", {"path": str(path), "mode": "preview",
                                        "output_path": str(out), "background": True}))
         data = [line[5:].strip() for line in answer.text.splitlines() if line.startswith("data:")]
-        return json.loads(json.loads(data[-1])["result"]["content"][0]["text"])["job_id"]
-    job_id = asyncio.run(main())
+        return json.loads(json.loads(data[-1])["result"]["content"][0]["text"])
+    started = asyncio.run(main())
+    job_id = started["job_id"]
+    # The job keeps the time its start answered, for a report that ends early.
+    assert started["expected_s"] and jobs._jobs[job_id].expected_s == started["expected_s"]
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline and jobs._jobs[job_id].state in ("waiting", "running"):
         time.sleep(0.2)
@@ -348,8 +358,8 @@ def test_a_background_render_is_not_stopped_by_its_call_ending(tool, monkeypatch
 
 
 def test_a_motion_clip_stops_when_its_caller_hangs_up(tool):
-    """A capture's browser and its encode end with the call. Lane M's capture
-    paths keep this true."""
+    """A capture's browser and its encode end with the call, on every
+    capture path."""
     import httpx
     out = tool["work"] / "motion.mp4"
     page = ("<html><body style='margin:0;background:#123'><div id=b style='width:200px;height:200px;"
@@ -374,6 +384,119 @@ def test_a_motion_clip_stops_when_its_caller_hangs_up(tool):
         time.sleep(0.05)
     assert not _alive(running)
     assert not list(out.parent.glob(f".{out.name}.*.partial")) and not out.exists()
+
+
+# A page for each capture path: a frame drawn by the page's vtRender
+# (the fast way when opaque, PNG screenshots when transparent), one the fast
+# way cannot take (JPEG screenshots), and one drawn with WebGL on the
+# software GPU.
+_CONTRACT_PAGE = ("<html><body style='margin:0;background:#123'><canvas id=c width=1280 height=720></canvas><script>"
+                  "const g = document.getElementById('c').getContext('2d');"
+                  "window.vtRender = async (t) => { await Promise.resolve(); g.fillStyle = `hsl(${t * 90} 80% 50%)`;"
+                  " g.fillRect(0, 0, 1280, 720); };</script></body></html>")
+_WEBGL_PAGE = ("<html><head><meta name='vt-needs' content='webgl'></head><body style='margin:0'>"
+               "<canvas id=c width=1280 height=720></canvas><script>"
+               "const gl = document.getElementById('c').getContext('webgl2');"
+               "window.vtRender = (t) => { gl.clearColor(t % 1, 0.5, 0.2, 1); gl.clear(gl.COLOR_BUFFER_BIT); };"
+               "</script></body></html>")
+_FRAMED_PAGE = _CONTRACT_PAGE.replace("<canvas", "<iframe hidden></iframe><canvas")
+
+
+@pytest.mark.parametrize(("page", "transparent", "made"), [
+    (_CONTRACT_PAGE, False, "frames/stream.h264"),
+    (_CONTRACT_PAGE, True, "frames/f*.png"),
+    (_FRAMED_PAGE, False, "frames/f*.jpg"),
+    (_WEBGL_PAGE, False, "frames/*"),
+], ids=["fast", "png", "jpeg", "webgl"])
+def test_a_motion_clip_of_each_capture_path_leaves_nothing_when_its_caller_hangs_up(tool, page, transparent, made):
+    """The browser, Playwright's driver, the frames' scratch folder and the
+    memory the capture claimed all go with the call. The fast way is cut
+    once its stream has reached the tool, the screenshot paths once their
+    first frame is written."""
+    import httpx
+    out = tool["work"] / ("motion-path.webm" if transparent else "motion-path.mp4")
+    temp = tool["temp"]
+    before = set(temp.glob("vt-motion-*"))
+
+    async def main():
+        async with httpx.AsyncClient(timeout=None) as client:
+            resp = await client.send(client.build_request(
+                "POST", tool["url"], headers=HEADERS,
+                content=_call("render_motion_clip", {"html": page, "width": 1280, "height": 720,
+                                                     "duration": 60, "transparent": transparent,
+                                                     "output_path": str(out)})),
+                stream=True)
+            # The call is cut while it captures: what its path makes is
+            # written. What it holds is read before the cut, which removes it.
+            frames = 0
+            for _ in range(1200):
+                scratch = set(temp.glob("vt-motion-*")) - before
+                frames = sum(len(list(folder.glob(made))) for folder in scratch)
+                if frames:
+                    break
+                await asyncio.sleep(0.05)
+            running, held = _descendants(), fftools._gate.held
+            await resp.aclose()
+            return running, held, len(scratch), frames
+    running, held, folders, frames = asyncio.run(main())
+    assert any("chrom" in c for c in running.values()), f"no capture ran: {running}"
+    assert any("playwright" in c and "node" in c for c in running.values()), f"no driver ran: {running}"
+    assert held == 1 and folders == 1 and frames >= 1
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and (_alive(running) or fftools._gate.held
+                                           or set(temp.glob("vt-motion-*")) - before):
+        time.sleep(0.05)
+    assert not _alive(running)
+    assert fftools._gate.held == 0 and not fftools._gate.line
+    assert not set(temp.glob("vt-motion-*")) - before
+    assert not list(out.parent.glob(f".{out.name}.*.partial")) and not out.exists()
+
+
+def test_a_motion_clip_waiting_for_memory_leaves_the_line_when_its_caller_hangs_up(tool):
+    """The gate is full: the clip waits with no browser started, its caller
+    hangs up, and it leaves the line and its turn among the captures."""
+    import httpx
+    import motion
+    out = tool["work"] / "motion-queued.mp4"
+    gate = fftools._gate
+    held, claimed = gate.held, gate.claimed
+    gate.held, gate.claimed = fftools.MAX_RENDERS, fftools.render_budget_bytes()
+
+    async def main():
+        async with httpx.AsyncClient(timeout=None) as client:
+            resp = await client.send(client.build_request(
+                "POST", tool["url"], headers=HEADERS,
+                content=_call("render_motion_clip", {"html": _CONTRACT_PAGE, "width": 1280, "height": 720,
+                                                     "duration": 60, "output_path": str(out)})),
+                stream=True)
+            for _ in range(600):
+                if gate.line:
+                    break
+                await asyncio.sleep(0.05)
+            assert gate.line, "the clip never queued at the gate"
+            running = _descendants()
+            await resp.aclose()
+        for _ in range(40):
+            if not gate.line and _turns_free(motion):
+                break
+            await asyncio.sleep(0.05)
+        return running
+    try:
+        running = asyncio.run(main())
+        assert not gate.line
+    finally:
+        gate.held, gate.claimed = held, claimed
+    assert not any("chrom" in c for c in running.values()), running
+    assert not out.exists()
+    # Every turn among the server's captures is free: the next clip starts at once.
+    assert _turns_free(motion)
+
+
+def _turns_free(motion) -> bool:
+    """Whether every capture turn of a loop that still runs is free. A loop
+    an earlier test closed keeps what that test left in it."""
+    return all(slot._value == motion._CAPTURES_AT_ONCE
+               for loop, slot in list(motion._capture_slots.items()) if not loop.is_closed())
 
 
 def test_a_waiting_render_sends_its_progress_by_step(tool, monkeypatch):

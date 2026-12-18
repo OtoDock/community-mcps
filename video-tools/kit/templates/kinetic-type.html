@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#stage{position:absolute;inset:0}
+.phrase{position:absolute;left:0;top:0;box-sizing:border-box;margin:0;font-family:var(--vt-display);font-weight:780;
+  letter-spacing:-0.025em;color:var(--vt-text);text-wrap:balance;visibility:hidden}
+.w{display:inline-block;white-space:pre;opacity:0}
+.em{color:var(--vt-accent)}
+</style>
+<script src="/__kit__/vt-motion.js"></script>
+<script src="/__kit__/templates/common.js"></script>
+</head><body><div id="stage"></div><script>
+// Kinetic type: the phrases one after the other in the same place, each word
+// arriving in turn, chosen words in the accent colour. Each phrase holds for
+// at least 0.5 s and 0.3 s a word (longer when the clip has room), pushes in
+// slowly while it holds, and leaves before the next one comes in. The last
+// one holds to the end, or over footage leaves on the last frames.
+(() => {
+  'use strict';
+  const P = window.vtParams;
+  const T = vtTemplate;
+  const { seg, ease, times, clamp } = vtMotion;
+  const f = T.frame(6);
+  const fill = T.backdrop(P.background !== false);
+  const lead = T.lead(fill);
+  const stage = document.getElementById('stage');
+  const texts = (P.lines || []).map((line) => String(line.text || '').trim()).filter(Boolean);
+  const emphasis = (P.emphasis || []).map((entry) => entry.word);
+  const phrases = texts.map((text) => {
+    const node = T.el('p', 'phrase', stage);
+    const spans = T.words(node, text);
+    T.emphasised(spans.map((span) => span.textContent), emphasis)
+      .forEach((marked, i) => { if (marked) spans[i].classList.add('em'); });
+    return { node, spans, text };
+  });
+  let draw = () => {};
+  window.vtRender = (t) => draw(t);
+  vt.ready(document.fonts.ready);
+  vt.ready(async () => {
+    await T.fonts(texts.join(' '));
+    draw = build();
+  });
+
+  function build() {
+    const safe = T.safe('title', 0.012 * f.short);
+    const left = P.align === 'left';
+    const width = left && !f.portrait ? safe.width * 0.86 : safe.width;
+    const base = clamp(Math.min(0.09 * f.h, 0.11 * f.w), 0.04 * f.h, 0.09 * f.h);
+    for (const phrase of phrases) {
+      const { node } = phrase;
+      node.style.textAlign = left ? 'left' : 'center';
+      phrase.size = T.fitText(node, {
+        size: base, min: 0.045 * f.h, width, lines: f.portrait ? 4 : 3, lineHeight: 1.06, height: safe.height,
+      });
+      const height = node.offsetHeight;
+      node.style.left = `${left ? safe.left : (f.w - width) / 2}px`;
+      node.style.top = `${(f.h - height) / 2}px`;
+      node.style.transformOrigin = left ? `0 ${height / 2}px` : '50% 50%';
+    }
+
+    // The plan, in seconds of the build (t plus the lead). A phrase is
+    // readable once its last word is most of the way in; it holds, leaves
+    // in about half an entrance, and the next comes in as it goes.
+    const step = times.wordStagger;
+    const enterLen = 0.5;
+    const exitLen = 0.28;
+    // The next phrase starts as the last one is all but gone: they share a
+    // place, so they barely overlap.
+    const handover = exitLen * 0.85;
+    const total = f.duration + lead;
+    const readable = phrases.map((p) => (p.spans.length - 1) * step + 0.3);
+    const holds = phrases.map((p) => times.hold(p.text));
+    const fixed = readable.reduce((a, b) => a + b, 0) + handover * Math.max(0, phrases.length - 1);
+    const wanted = holds.reduce((a, b) => a + b, 0);
+    // The last phrase holds to the end on its own background (the edit cuts
+    // it); over footage it leaves too, when the clip has room after its hold.
+    const lastLeaves = !fill && fixed + wanted + exitLen + 1 / f.fps <= total;
+    const room = total - fixed - (lastLeaves ? exitLen + 1 / f.fps : 0);
+    const scale = wanted > 0 ? Math.max(0.3, room / wanted) : 1;
+    let clock = 0;
+    phrases.forEach((p, i) => {
+      p.start = clock;
+      const exitAt = clock + readable[i] + holds[i] * scale;
+      const last = i === phrases.length - 1;
+      p.exitAt = last && !lastLeaves ? null : exitAt;
+      p.gone = p.exitAt === null ? Infinity : p.exitAt + exitLen;
+      clock = exitAt + handover;
+    });
+
+    return (t) => {
+      const b = t + lead;
+      for (const p of phrases) {
+        const on = b >= p.start && b < p.gone;
+        p.node.style.visibility = on ? 'visible' : 'hidden';
+        if (!on) continue;
+        p.spans.forEach((span, k) => {
+          const at = p.start + k * step;
+          const s = seg(b, at, enterLen, ease.arrive);
+          T.pose(span, { y: (1 - s) * 0.45 * p.size, opacity: seg(b, at, 0.3, ease.arrive), blur: (1 - s) * 0.07 * p.size });
+        });
+        const out = p.exitAt === null ? 0 : seg(b, p.exitAt, exitLen, ease.exit);
+        const shown = Math.min(p.gone, total) - p.start;
+        const push = 1 + 0.02 * clamp((b - p.start) / Math.max(0.5, shown));
+        p.node.style.transform = `translateY(${-out * 0.32 * p.size}px) scale(${push})`;
+        p.node.style.opacity = String(1 - out);
+        p.node.style.filter = out > 0.01 ? `blur(${out * 0.05 * p.size}px)` : '';
+      }
+    };
+  }
+})();
+</script></body></html>

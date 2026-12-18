@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#stage{position:absolute;inset:0}
+.page{position:absolute;left:0;top:0;box-sizing:border-box;text-align:center;opacity:0;
+  font-family:var(--vt-display);font-weight:760;letter-spacing:-0.01em;line-height:1.18;color:var(--vt-text)}
+.row{display:block;white-space:nowrap}
+.line{display:inline-block;white-space:pre}
+.cw{display:inline-block;white-space:pre}
+.look-highlight .cw,.look-pop .cw{text-shadow:0 0.04em 0.1em color-mix(in srgb, var(--vt-background) 85%, transparent),
+  0 0 0.3em color-mix(in srgb, var(--vt-background) 55%, transparent)}
+.look-box .line{background:var(--vt-panel);border-radius:0.2em;padding:0.1em 0.38em 0.13em}
+.look-pop .cw{opacity:0}
+.meter{position:absolute;left:0;top:0;visibility:hidden;white-space:pre;font-family:var(--vt-display);
+  font-weight:760;letter-spacing:-0.01em}
+</style>
+<script src="/__kit__/vt-motion.js"></script>
+<script src="/__kit__/templates/common.js"></script>
+</head><body><div id="stage"></div><script>
+// Captions: pages of at most two lines inside the title-safe area, each word
+// shown by its own times. A page breaks at a pause of more than 0.6 s or
+// when two lines are full; its lines are balanced. Looks: the spoken word in
+// the accent colour (highlight), each word popping in as it is said (pop),
+// or each line in a panel box (box). With a text and no words, the words
+// are spread evenly over the clip.
+(() => {
+  'use strict';
+  const P = window.vtParams;
+  const T = vtTemplate;
+  const { seg, ease, clamp, lerp } = vtMotion;
+  const f = T.frame(4);
+  T.backdrop(false, { shade: false });
+  const look = ['highlight', 'pop', 'box'].includes(P.look) ? P.look : 'highlight';
+  const PAUSE = 0.6;
+  const LINGER = 0.7;
+  const stage = document.getElementById('stage');
+  const root = T.el('div', `look-${look}`, stage);
+
+  let words;
+  if (P.words && P.words.length) {
+    words = P.words
+      .map((w) => ({ text: String(w.text).trim(), start: Number(w.start), end: Math.max(Number(w.end), Number(w.start)) }))
+      .filter((w) => w.text)
+      .sort((a, b) => a.start - b.start);
+  } else {
+    const parts = String(P.text || '').trim().split(/\s+/).filter(Boolean);
+    const each = f.duration / Math.max(1, parts.length);
+    words = parts.map((text, i) => ({ text, start: i * each, end: (i + 1) * each }));
+  }
+
+  let draw = () => {};
+  window.vtRender = (t) => draw(t);
+  vt.ready(document.fonts.ready);
+  vt.ready(async () => {
+    await T.fonts(words.map((w) => w.text).join(' '));
+    draw = build();
+  });
+
+  function build() {
+    const safe = T.safe('title', 0.012 * f.short);
+    const size = f.portrait ? 0.066 * f.w : f.landscape ? 0.054 * f.h : 0.058 * f.short;
+    const boxPad = look === "box" ? size * 0.38 * 2 : 0;
+    const maxW = (f.landscape ? Math.min(safe.width, 0.72 * f.w) : safe.width) - boxPad;
+    const meter = T.el('span', 'meter', root);
+    meter.style.fontSize = `${size}px`;
+    const widthOf = (text) => {
+      meter.textContent = text;
+      return meter.getBoundingClientRect().width;
+    };
+    const space = widthOf('a a') - widthOf('aa');
+    for (const w of words) w.w = widthOf(w.text);
+    meter.remove();
+    const span = (list) => list.reduce((sum, w, i) => sum + w.w + (i ? space : 0), 0);
+
+    // Runs of speech: a new run after a pause of more than PAUSE.
+    const runs = [];
+    words.forEach((w, i) => {
+      const prev = words[i - 1];
+      if (!prev || w.start - prev.end > PAUSE) runs.push([]);
+      runs[runs.length - 1].push(w);
+    });
+    // Whether words fit on two lines (filled greedily, which needs the
+    // fewest). A word wider than a line goes on a page of its own, smaller.
+    const fits = (list) => {
+      if (list.length === 1) return true;
+      let lines = 1;
+      let row = 0;
+      for (const w of list) {
+        if (w.w > maxW) return false;
+        if (!row) row = w.w;
+        else if (row + space + w.w <= maxW) row += space + w.w;
+        else {
+          lines += 1;
+          row = w.w;
+          if (lines > 2) return false;
+        }
+      }
+      return true;
+    };
+    // A run's pages: as few as two lines allow, as even as they can be, a
+    // page ending on a comma or a full stop where one is near, and no word
+    // left alone on a page of its own.
+    const pages = [];
+    for (const run of runs) {
+      const n = run.length;
+      let count = 0;
+      for (let i = 0; i < n; count += 1) {
+        let j = i + 1;
+        while (j < n && fits(run.slice(i, j + 1))) j += 1;
+        i = j;
+      }
+      const target = span(run) / count;
+      const best = Array.from({ length: count + 1 }, () => new Array(n + 1).fill(Infinity));
+      const from = Array.from({ length: count + 1 }, () => new Array(n + 1).fill(-1));
+      best[0][0] = 0;
+      for (let k = 1; k <= count; k += 1) {
+        for (let i = 1; i <= n; i += 1) {
+          for (let j = i - 1; j >= 0; j -= 1) {
+            const list = run.slice(j, i);
+            if (!fits(list)) break;
+            if (best[k - 1][j] === Infinity) continue;
+            const off = (span(list) - target) / target;
+            const stop = i < n && /[,.;:!?…]$/.test(run[i - 1].text) ? -0.12 : 0;
+            const alone = list.length === 1 && n > 1 ? 0.6 : 0;
+            const cost = best[k - 1][j] + off * off + stop + alone;
+            if (cost < best[k][i]) {
+              best[k][i] = cost;
+              from[k][i] = j;
+            }
+          }
+        }
+      }
+      const cuts = [];
+      for (let k = count, i = n; k > 0; k -= 1) {
+        const j = from[k][i];
+        cuts.unshift([j, i]);
+        i = j;
+      }
+      for (const [a, b] of cuts) pages.push({ words: run.slice(a, b) });
+    }
+
+    // Each page's lines: one when it fits, else the split whose longer line
+    // is the shortest.
+    for (const p of pages) {
+      const all = p.words;
+      p.scale = Math.min(1, maxW / Math.max(...all.map((w) => w.w)));
+      if (span(all) <= maxW || all.length < 2) {
+        p.lines = [all];
+      } else {
+        let best = null;
+        for (let k = 1; k < all.length; k += 1) {
+          const a = span(all.slice(0, k));
+          const b = span(all.slice(k));
+          if (a > maxW || b > maxW) continue;
+          const cost = Math.max(a, b) * (/[,.;:!?]$/.test(all[k - 1].text) ? 0.92 : 1);
+          if (!best || cost < best.cost) best = { k, cost };
+        }
+        const k = best ? best.k : Math.ceil(all.length / 2);
+        p.lines = [all.slice(0, k), all.slice(k)];
+      }
+    }
+
+    // The pages' elements, all made now so every glyph is loaded before the
+    // first frame; each page shown in its own time only.
+    const where = P.position || 'lower-third';
+    pages.forEach((p, i) => {
+      const node = T.el('div', 'page', root);
+      node.style.width = `${f.w}px`;
+      node.style.fontSize = `${size * p.scale}px`;
+      node.setAttribute('aria-label', p.words.map((w) => w.text).join(' '));
+      p.lines.forEach((list, r) => {
+        const rowNode = T.el('div', 'row', node);
+        if (r > 0 && look === 'box') rowNode.style.marginTop = `${size * 0.1}px`;
+        const lineNode = T.el('span', 'line', rowNode);
+        list.forEach((w, k) => {
+          if (k) lineNode.appendChild(document.createTextNode(' '));
+          w.node = T.el('span', 'cw', lineNode, w.text);
+          w.node.setAttribute('aria-hidden', 'true');
+        });
+      });
+      const height = node.offsetHeight;
+      let top;
+      if (where === 'upper-third') top = (f.portrait ? 0.2 : 0.14) * f.h;
+      else if (where === 'middle') top = (f.h - height) / 2;
+      else top = (f.portrait ? 0.75 : 0.86) * f.h - height;
+      node.style.top = `${clamp(top, safe.top, safe.top + safe.height - height)}px`;
+      p.node = node;
+      p.show = Math.max(0, p.words[0].start - 0.05);
+    });
+    pages.forEach((p, i) => {
+      const next = pages[i + 1];
+      const last = p.words[p.words.length - 1];
+      p.cut = next ? next.show : Infinity;
+      p.end = Math.min(p.cut, last.end + LINGER);
+    });
+
+    return (t) => {
+      for (const p of pages) {
+        const on = t >= p.show && t < p.end;
+        if (!on) {
+          p.node.style.opacity = '0';
+          p.node.style.visibility = 'hidden';
+          continue;
+        }
+        p.node.style.visibility = 'visible';
+        const come = seg(t, p.show, 0.18, ease.arrive);
+        const fade = p.end < p.cut ? 1 - seg(t, p.end - 0.15, 0.15, ease.exit) : 1;
+        p.node.style.opacity = String(Math.min(come, fade));
+        p.node.style.transform = `translateY(${(1 - come) * 0.12 * size}px)`;
+        let current = -1;
+        p.words.forEach((w, k) => { if (t >= w.start) current = k; });
+        p.words.forEach((w, k) => {
+          if (look === 'highlight') {
+            const mix = k === current ? seg(t, w.start, 0.08) * 100 : 0;
+            w.node.style.color = mix > 0 ? `color-mix(in srgb, var(--vt-accent) ${mix}%, var(--vt-text))` : '';
+          } else if (look === 'pop') {
+            const s = seg(t, w.start - 0.03, 0.16, ease.arrive);
+            T.pose(w.node, { y: (1 - s) * 0.22 * size, scale: lerp(0.8, 1, s), opacity: s });
+          }
+        });
+      }
+    };
+  }
+})();
+</script></body></html>

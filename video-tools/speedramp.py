@@ -18,20 +18,26 @@ inside compile_render, keeping the pure compiler self-sufficient).
 """
 
 import copy
+import math
 
 from edit.rules import in_range, issue
 
 RAMP_CURVES = ("linear", "ease_in", "ease_out")
 SEGMENTS = 6
-# A ramp of points gets three segments per stretch between two points,
-# within these bounds.
+# A ramp of points is cut at its points: a stretch that keeps one speed is one
+# segment of exactly that speed, a stretch that changes speed is STEPS
+# segments (fewer when the ramp would pass MAX_SEGMENTS).
+STEPS = 3
 MAX_SEGMENTS = 24
 
 # Segmentation breaks clip-local output-time state: keyframed motion would
 # restart per segment, a match ramp would re-run its 0→1 dissolve in every
 # slice. Validation rejects these combinations (composition._validate_clip).
-_FIRST_ONLY = ("transition_in", "fade_in")
-_LAST_ONLY = ("fade_out",)
+# The fades belong to the clip's ends: on the first segment or the last one
+# only, or the sound and the picture would dip at every join between them.
+# A gain envelope runs on: each segment takes it shifted by where it starts.
+_FIRST_ONLY = ("transition_in", "fade_in", "audio_fade_in")
+_LAST_ONLY = ("fade_out", "audio_fade_out")
 
 
 def _curve(u: float, curve: str) -> float:
@@ -40,14 +46,6 @@ def _curve(u: float, curve: str) -> float:
     if curve == "ease_out":
         return 1 - (1 - u) * (1 - u)
     return u
-
-
-def segment_count(ramp: dict) -> int:
-    """How many constant-speed segments the ramp compiles to."""
-    points = ramp.get("points")
-    if not points:
-        return SEGMENTS
-    return min(MAX_SEGMENTS, max(SEGMENTS, 3 * (len(points) - 1)))
 
 
 def _at(points: list, t: float) -> float:
@@ -62,36 +60,66 @@ def _at(points: list, t: float) -> float:
     return pts[-1][1]
 
 
-def segment_speeds(ramp: dict, n: int | None = None, span: float = 0.0) -> list[float]:
-    """Constant speed per segment, sampled at the segment's SOURCE-time
-    midpoint on the curve (or on the points, over a clip of ``span``
-    seconds). Rounded so graph text and downstream cache keys (mezzanine,
+def _stretches(points: list, span: float) -> list[tuple[float, float, float, float]]:
+    """(t0, t1, speed at t0, speed at t1) for each stretch of a clip of
+    ``span`` source seconds: between two points, and the held speed before
+    the first point and after the last."""
+    pts = sorted((float(a), float(b)) for a, b in points)
+    edges = sorted({0.0, span, *(t for t, _ in pts if 0.0 < t < span)})
+    return [(a, b, _at(pts, a), _at(pts, b)) for a, b in zip(edges, edges[1:]) if b - a > 1e-9]
+
+
+def segments(ramp: dict, span: float = 0.0, n: int | None = None) -> list[tuple[float, float]]:
+    """(source seconds, speed) for each constant-speed segment. ``from``/``to``
+    ramps: ``n`` (=SEGMENTS) equal source slices, each at the curve's speed at
+    its midpoint. Ramps of points: cut at the points (``_stretches``), a flat
+    stretch one segment, a sloped one STEPS equal slices at their midpoints.
+    Speeds are rounded so graph text and downstream cache keys (mezzanine,
     .trf) stay stable across runs."""
-    n = n or segment_count(ramp)
-    if ramp.get("points"):
-        return [round(_at(ramp["points"], span * (i + 0.5) / n), 4) for i in range(n)]
-    lo, hi = float(ramp["from"]), float(ramp["to"])
-    curve = ramp.get("curve", "linear")
-    return [round(lo + (hi - lo) * _curve((i + 0.5) / n, curve), 4)
-            for i in range(n)]
+    if not ramp.get("points"):
+        n = n or SEGMENTS
+        lo, hi = float(ramp["from"]), float(ramp["to"])
+        curve = ramp.get("curve", "linear")
+        return [(span / n, round(lo + (hi - lo) * _curve((i + 0.5) / n, curve), 4))
+                for i in range(n)]
+    stretches = _stretches(ramp["points"], span) if span > 0 else []
+    sloped = sum(1 for _, _, a, b in stretches if a != b)
+    flat = len(stretches) - sloped
+    steps = STEPS
+    while steps > 1 and flat + steps * sloped > MAX_SEGMENTS:
+        steps -= 1
+    out: list[tuple[float, float]] = []
+    for t0, t1, s0, s1 in stretches:
+        k = 1 if s0 == s1 else steps
+        out += [((t1 - t0) / k, round(s0 + (s1 - s0) * (i + 0.5) / k, 4)) for i in range(k)]
+    return out
+
+
+def segment_count(ramp: dict, span: float = 0.0) -> int:
+    """How many constant-speed segments the ramp compiles to."""
+    if not ramp.get("points"):
+        return SEGMENTS
+    return len(segments(ramp, span)) if span > 0 else min(MAX_SEGMENTS, STEPS * (len(ramp["points"]) - 1))
+
+
+def segment_speeds(ramp: dict, n: int | None = None, span: float = 0.0) -> list[float]:
+    """Constant speed per segment (``segments``)."""
+    return [s for _, s in segments(ramp, span, n)]
 
 
 def output_duration(span: float, ramp: dict, n: int | None = None) -> float:
-    speeds = segment_speeds(ramp, n, span)
-    seg = span / len(speeds)
-    return sum(seg / s for s in speeds)
+    return sum(length / s for length, s in segments(ramp, span, n))
 
 
 def edge_durations(span: float, ramp: dict, n: int | None = None) -> tuple[float, float]:
-    """(first_segment, last_segment) OUTPUT durations — the room a preset
-    transition's edge styling actually has on a ramped clip."""
-    speeds = segment_speeds(ramp, n, span)
-    seg = span / len(speeds)
-    return seg / speeds[0], seg / speeds[-1]
+    """(first_segment, last_segment) OUTPUT durations — the room a
+    transition at the clip's edge has on a ramped clip."""
+    segs = segments(ramp, span, n)
+    return segs[0][0] / segs[0][1], segs[-1][0] / segs[-1][1]
 
 
-def describe(ramp: dict, n: int | None = None) -> str:
-    n = n or segment_count(ramp)
+def describe(ramp: dict, n: int | None = None, span: float = 0.0) -> str:
+    n = n or segment_count(ramp, span)
     if ramp.get("points"):
         speeds = [float(p[1]) for p in ramp["points"]]
         return (f"{len(speeds)} points from {min(speeds):g}x to {max(speeds):g}x "
@@ -102,16 +130,22 @@ def describe(ramp: dict, n: int | None = None) -> str:
 
 def expand_clip(clip: dict, cin: float, cout: float,
                 n: int | None = None) -> list[dict]:
-    speeds = segment_speeds(clip["speed_ramp"], n, cout - cin)
-    n = len(speeds)
-    seg = (cout - cin) / n
+    segs = segments(clip["speed_ramp"], cout - cin, n)
+    n = len(segs)
     out: list[dict] = []
-    for i, s in enumerate(speeds):
+    at = cin
+    shown = 0.0         # output seconds the segments before this one last
+    for i, (length, s) in enumerate(segs):
         c = copy.deepcopy(clip)
         c.pop("speed_ramp", None)
-        c["in"] = round(cin + i * seg, 6)
-        c["out"] = round(cout if i == n - 1 else cin + (i + 1) * seg, 6)
+        c["in"] = round(at, 6)
+        at += length
+        c["out"] = round(cout if i == n - 1 else at, 6)
         c["speed"] = s
+        if isinstance(c.get("gain_keyframes"), list) and i > 0:
+            c["gain_keyframes"] = [{**kf, "t": round(float(kf["t"]) - shown, 6)}
+                                   for kf in c["gain_keyframes"]]
+        shown += length / s
         if i > 0:
             for k in _FIRST_ONLY:
                 c.pop(k, None)
@@ -123,6 +157,104 @@ def expand_clip(clip: dict, cin: float, cout: float,
     return out
 
 
+# A ramp through a join (``set_transition``'s ``ramp``): the outgoing clip
+# speeds up into the join ("in"), the incoming one slows down out of it
+# ("out"), or both ("through"). Each side holds the peak across the join and
+# changes speed over about JOIN_RAMP_SECONDS of the output before or after it.
+JOIN_RAMPS = ("in", "out", "through")
+JOIN_RAMP_SECONDS = 0.4
+
+
+def _ramp_source(base: float, peak: float, seconds: float) -> float:
+    """Source seconds a straight change of speed from ``base`` to ``peak``
+    takes to last ``seconds`` of output: the integral of 1/speed over a line
+    from base to peak is L·ln(peak/base)/(peak-base)."""
+    if abs(peak - base) < 1e-9:
+        return seconds * base
+    return seconds * (peak - base) / math.log(peak / base)
+
+
+def _edge_base(clip: dict, at: float) -> tuple[float, list]:
+    """The clip's own speed at source second ``at`` and its ramp's points, if
+    any (a ramp a join made before, or the agent's)."""
+    ramp = clip.get("speed_ramp")
+    if isinstance(ramp, dict) and ramp.get("points"):
+        pts = sorted([float(a), float(b)] for a, b in ramp["points"])
+        return _at(pts, at), pts
+    if isinstance(ramp, dict):
+        raise ValueError("it has a from/to speed_ramp: write that ramp as points first")
+    return float(clip.get("speed", 1.0)), []
+
+
+def ramp_join(prev: dict, clip: dict, mode: str, peak: float, hold: float,
+              fps: float) -> str:
+    """Key the clip ends around a join for a speed ramp through it: the peak
+    held for ``hold`` output seconds plus a frame on each side that ramps (so
+    the join fits in that flat stretch), the change of speed before or after
+    it. The clips get ``speed_ramp`` points (in source seconds from each
+    clip's in), merged with points they already have away from that edge.
+    Returns the result line's detail; raises ValueError with the reason."""
+    if mode not in JOIN_RAMPS:
+        raise ValueError(f"ramp must be one of {', '.join(JOIN_RAMPS)}")
+    if not in_range(peak, 0.1, 4.0):
+        raise ValueError("peak must be a speed of 0.1 to 4.0")
+    sides = []
+    if mode in ("in", "through"):
+        sides.append(("tail", prev))
+    if mode in ("out", "through"):
+        sides.append(("head", clip))
+    plans = []
+    for side, c in sides:
+        who = "the clip before the join" if side == "tail" else "the clip after the join"
+        if not c.get("src") or c.get("image") or c.get("fill"):
+            raise ValueError(f"{who} is not a video clip of a file: only footage ramps")
+        if not (in_range(c.get("in", 0.0), 0, 86400) and in_range(c.get("out"), 0, 86400)):
+            raise ValueError(f"{who} needs its 'in' and 'out' set: the ramp is keyed "
+                             "in source seconds from them")
+        if (c.get("transform") or {}).get("keyframes"):
+            raise ValueError(f"{who} has transform.keyframes, which a speed ramp cannot combine with")
+        if isinstance(c.get("color"), dict) and c["color"].get("match") is not None:
+            raise ValueError(f"{who} has color.match, which a speed ramp cannot combine with")
+        span = float(c["out"]) - float(c.get("in", 0.0))
+        held = (hold + 1.0 / fps) * peak
+        base, pts = _edge_base(c, span - held if side == "tail" else held)
+        change = _ramp_source(base, peak, JOIN_RAMP_SECONDS)
+        if held + change > span:
+            change = span - held
+            if change < 0.05 * max(base, peak):
+                raise ValueError(
+                    f"{who} is too short for this ramp: it needs about "
+                    f"{held + _ramp_source(base, peak, JOIN_RAMP_SECONDS):.2f} s of source "
+                    f"({held:.2f} s at {peak:g}x across the join, the rest to change speed)")
+        if side == "tail":
+            cut = span - held - change
+            keep = [p for p in pts if p[0] < cut - 1e-6] or [[0.0, base]]
+            new = keep + [[round(cut, 4), round(base, 4)], [round(span - held, 4), peak],
+                          [round(span, 4), peak]]
+        else:
+            cut = held + change
+            keep = [p for p in pts if p[0] > cut + 1e-6] or [[round(span, 4), round(base, 4)]]
+            new = [[0.0, peak], [round(held, 4), peak], [round(cut, 4), round(base, 4)]] + keep
+        dedup = []
+        for p in new:
+            if dedup and abs(p[0] - dedup[-1][0]) < 1e-6:
+                dedup[-1] = p
+            else:
+                dedup.append(p)
+        plans.append((side, c, dedup, base, held))
+    lines = []
+    for side, c, points, base, held in plans:
+        c.pop("speed", None)
+        c["speed_ramp"] = {"points": points}
+        if side == "tail":
+            lines.append(f"the clip before speeds up from {base:g}x to {peak:g}x and holds it "
+                         f"for its last {held:.2f} s of source")
+        else:
+            lines.append(f"the clip after holds {peak:g}x for its first {held:.2f} s of source "
+                         f"and slows to {base:g}x")
+    return "; ".join(lines)
+
+
 def ramp_notes(comp: dict) -> list[str]:
     """Human summaries of every ramped base clip (renderer warnings)."""
     notes = []
@@ -131,8 +263,11 @@ def ramp_notes(comp: dict) -> list[str]:
             continue
         for clip in track.get("clips", []):
             if isinstance(clip, dict) and isinstance(clip.get("speed_ramp"), dict):
+                cout = clip.get("out")
+                span = (float(cout) - float(clip.get("in", 0.0))
+                        if isinstance(cout, (int, float)) else 0.0)
                 notes.append(f"'{clip.get('src')}': speed ramp "
-                             + describe(clip["speed_ramp"]))
+                             + describe(clip["speed_ramp"], span=span))
     return notes
 
 

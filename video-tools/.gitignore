@@ -4,3 +4,7 @@ __pycache__/
 .pytest_cache/
 looks/
 .env
+# The asset archive's files, laid out for local runs: never in git.
+/assets/
+/models/modnet.onnx
+/models/modnet.LICENSE.txt

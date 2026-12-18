@@ -19,10 +19,13 @@ import audiofx as audiofx_mod
 import captions as captions_mod
 import color as color_mod
 import composition as comp_mod
+import edit
+import fonts as fonts_mod
 import slowmo as slowmo_mod
 import speedramp as speedramp_mod
 import stab as stab_mod
-from compiler import compile_render
+from compiler import clip_span, compile_render
+from edit import split as split_mod
 from fftools import (
     FFmpegError,
     Peak,
@@ -30,13 +33,16 @@ from fftools import (
     audio_stream,
     media_duration,
     memory_now,
+    picture_seconds,
     probe,
     render_budget_bytes,
     render_threads,
     run_ffmpeg,
     stream_color,
     stream_fps,
+    stream_rotation,
     tracking,
+    video_start,
     video_stream,
 )
 from shared import (LANDED_GONE, _notify_file_written, cleanup_partials, landed_size_mb, logger, private_copy,
@@ -88,7 +94,19 @@ async def probe_media_paths(paths: list[str]) -> dict:
             "duration": media_duration(raw),
             "has_video": vs is not None,
             "has_audio": austream is not None,
+            # A clip the tool made (motion graphics, a 3D render), a GIF or
+            # an animated WebP: a graphic the project's grade passes by
+            # (color.is_footage, which also reads a still's codec and alpha
+            # below). ffmpeg 7 decodes no animated WebP and probes it with no
+            # pixel format, where a still WebP has one.
+            "made": (color_mod.made_by_tool((raw.get("format") or {}).get("tags"))
+                     or (vs or {}).get("codec_name") == "gif"
+                     or ((vs or {}).get("codec_name") == "webp"
+                         and (vs or {}).get("pix_fmt") in (None, "", "unknown"))),
         }
+        picture = video_start(raw, vs)
+        if picture:
+            entry["video_start"] = picture
         if vs:
             entry.update({
                 "width": vs.get("width"),
@@ -97,6 +115,10 @@ async def probe_media_paths(paths: list[str]) -> dict:
                 # The decoded frame's format: a 10-bit or 4:2:2 source's
                 # frames are bigger, and the memory estimate counts them so.
                 "pix_fmt": vs.get("pix_fmt"),
+                "codec": vs.get("codec_name"),
+                # The turn players show (a phone's -90): a box in the frame
+                # as it shows swaps the stored width and height.
+                "rotation": stream_rotation(vs),
                 # Stream colour tags (VUI/colr) drive the compiler's head
                 # tag: only fields the probe leaves unknown get a default.
                 "color": stream_color(vs),
@@ -139,6 +161,14 @@ async def prepare(comp: dict, resolve) -> tuple[dict, dict, list[dict]]:
             if own:
                 problems.append({"level": "error", "where": f"tracks[{ti}].clips[{ci}]",
                                  "message": f"keys that start with an underscore are not allowed: {own}"})
+    caps_own = resolved.get("captions")
+    own = sorted(k for k in caps_own if isinstance(k, str) and k.startswith("_")) \
+        if isinstance(caps_own, dict) else []
+    for key in own:
+        del caps_own[key]
+    if own:
+        problems.append({"level": "error", "where": "captions",
+                         "message": f"keys that start with an underscore are not allowed: {own}"})
     for original in comp_mod.media_paths(comp):
         try:
             mapping[original] = await resolve(original)
@@ -154,14 +184,21 @@ async def prepare(comp: dict, resolve) -> tuple[dict, dict, list[dict]]:
             font_resolved = await resolve(font_file)
         except ValueError as exc:
             problems.append({"level": "error", "where": "captions", "message": str(exc)})
+    # A family named by name that the tool lacks is fetched now, before
+    # anything renders: libass then finds it by its name (``fonts``).
+    fetched = None
+    if isinstance(caps_in, dict) and not font_file:
+        try:
+            fetched = await captions_mod.font_for(caps_in.get("font"))
+        except fonts_mod.FontError as exc:
+            problems.append({"level": "error", "where": "captions", "message": str(exc)})
+            fetched = False
 
     def rewrite(clip: dict):
         for key in ("src", "image"):
             if clip.get(key) in mapping:
                 clip[key] = mapping[clip[key]]
-        mask = clip.get("mask")
-        if isinstance(mask, dict) and mask.get("image") in mapping:
-            mask["image"] = mapping[mask["image"]]
+        edit.rewrite_paths(clip, mapping)
         col = clip.get("color")
         if isinstance(col, dict):
             color_mod.rewrite_lut_refs(col, mapping)
@@ -185,6 +222,13 @@ async def prepare(comp: dict, resolve) -> tuple[dict, dict, list[dict]]:
         caps["source"] = mapping[caps["source"]]
     if isinstance(caps, dict) and font_resolved:
         caps["font_file"] = font_resolved
+    if isinstance(caps, dict) and fetched is False:
+        caps["_font_files"] = []
+    elif isinstance(caps, dict) and fetched is not None:
+        caps["_font_files"] = [str(path) for path in fetched.paths]
+        caps["_font_category"] = fetched.category
+        problems.append({"level": "warning", "where": "captions", "message": fetched.said()})
+    await edit.split.resolve(resolved, resolve, problems)
 
     media_info = await probe_media_paths(sorted(set(mapping.values())))
     for path, entry in media_info.items():
@@ -201,6 +245,8 @@ async def prepare(comp: dict, resolve) -> tuple[dict, dict, list[dict]]:
         exists=lambda p: p in present,
         media_info=media_info,
     )
+    if isinstance(caps, dict) and caps.get("source") in present:
+        issues += await asyncio.to_thread(captions_mod.greek_issues, caps)
     return resolved, media_info, issues
 
 
@@ -261,12 +307,7 @@ def _stage_captions(resolved: dict, tmp: Path, canvas: tuple[int, int],
     font_file = caps.get("font_file")
     if font_file:
         fonts_dir = tmp / "fonts"
-        fonts_dir.mkdir(exist_ok=True)
-        landed = tmp / "font-in"
-        landed.mkdir(exist_ok=True)
-        staged = fonts_dir / ("caption" + Path(font_file).suffix.lower())
-        os.replace(private_copy(font_file, str(landed), FONT_MAX_BYTES), staged)
-        declared = captions_mod.font_file_family(str(staged))
+        declared = captions_mod.stage_fonts([font_file], fonts_dir, tmp / "font-in", FONT_MAX_BYTES)
         if family and family.strip().lower() != declared.lower() and issues is not None:
             issues.append({
                 "level": "warning", "where": "captions",
@@ -362,8 +403,11 @@ async def _prepare_slowmo(resolved: dict, media_info: dict,
                 cout = float(mi.get("duration", 0.0))
             st = clip.pop("_stab", None)
             stab_filters = stab_mod.transform_filters(st["trf"], st) if st else None
+            # A painted clip slows its painted copy, which starts at its in.
+            paint = clip.pop("_inpaint", None)
+            src, shift = (paint["src"], float(paint["start"])) if paint else (clip["src"], 0.0)
             mezz, hit = await slowmo_mod.ensure_mezzanine(
-                clip["src"], (cin, float(cout)), speed, fps_t,
+                src, (cin - shift, float(cout) - shift), speed, fps_t,
                 stab_filters=stab_filters, stab_params=st)
             built += 0 if hit else 1
             reused += 1 if hit else 0
@@ -375,21 +419,192 @@ async def _prepare_slowmo(resolved: dict, media_info: dict,
                         f"{reused} reused from cache")})
 
 
-async def _prepare_match(resolved: dict, media_info: dict) -> None:
+def _mark_correction(resolved: dict, media_info: dict) -> None:
+    """Note which clips get their own correction and how they are measured,
+    before a speed ramp splits a clip or a window or a range trims it. A
+    source is measured once over every stretch of it the composition
+    corrects alike (one group: its path, amount, head tag and HDR
+    conversion), so every piece of every cut of one take reads one cube,
+    and a range shows the colours of the full render. The table goes to
+    ``resolved["_correct"]``: the groups, and every video clip's and still's
+    stretch with its amount, which a match reads its reference by."""
+    proj = resolved.get("project") or {}
+    groups: dict[str, dict] = {}
+    stretches: list[list] = []
+    for track in resolved.get("tracks", []):
+        kind = track.get("kind")
+        if kind not in ("video", "overlay"):
+            continue
+        for clip in track.get("clips", []):
+            # A split's cells are the clips they open: each marked on its own
+            # spec (split_mod.cell_clips carries the mark to the cell's clip).
+            for one, mark_on in _correctable(clip, proj, media_info):
+                path = one.get("src") or one.get("image")
+                spec = one.get("color") if isinstance(one.get("color"), dict) else None
+                amount = color_mod.clip_correction(one, proj, kind, color_mod.is_footage(one, media_info))
+                still = not one.get("src")
+                cin, cout = (0.0, 0.0) if still else clip_span(one, media_info)[:2]
+                key = None
+                if amount > 0.0:
+                    head = _head_for(path, media_info, spec)
+                    convert = (spec or {}).get("convert") or ""
+                    key = f"{path}|{amount:.4f}|{convert}|{head}"
+                    group = groups.setdefault(key, {"src": path, "amount": amount, "convert": convert,
+                                                    "head": head, "still": still, "spans": []})
+                    group["spans"].append([cin, cout])
+                    mark_on["_correct"] = {"key": key}
+                stretches.append([path, cin, cout, key])
+    resolved["_correct"] = {"groups": groups, "stretches": stretches}
+
+
+def _correctable(clip: dict, proj: dict, media_info: dict) -> list[tuple[dict, dict]]:
+    """``(the clip as the correction reads it, the dict to mark)``: the clip
+    itself when it shows a file, a split's cells as the clips they open (their
+    stretch on the split's clock), nothing for a fill."""
+    if clip.get("src") or clip.get("image"):
+        return [(clip, clip)]
+    if not isinstance(clip.get("split"), dict):
+        return []
+    try:
+        whens = split_mod.times(clip, float(proj.get("fps", 30) or 30))
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return []
+    out = []
+    for spec, when in zip(clip["split"].get("cells") or [], whens):
+        if not isinstance(spec, dict) or not (spec.get("src") or spec.get("image")):
+            continue
+        if spec.get("image"):
+            one = {"image": spec["image"], "duration": when["life"]}
+        else:
+            cin, speed = float(spec.get("in", 0.0)), float(spec.get("speed", 1.0))
+            one = {"src": spec["src"], "in": cin, "out": round(cin + when["life"] * speed, 6),
+                   "speed": speed}
+        if spec.get("color") is not None:
+            one["color"] = spec["color"]
+        out.append((one, spec))
+    return out
+
+
+def _head_for(path: str, media_info: dict, spec=None) -> str:
+    mi = media_info.get(path) or {}
+    return color_mod.tag_filter(color_mod.head_tags(spec, mi.get("color"), mi.get("height")))
+
+
+def correction_filters(cube: str | None) -> list[str]:
+    return [f"lut3d=file='{cube}'"] if cube else []
+
+
+def _staged(cache_path: str, tmp: Path, name: str) -> str | None:
+    """A copy of a cached cube in the render's own folder: the cache keeps
+    its newest files only, and another render's prune must never take a
+    cube this one is about to read. None when the cache lost it first."""
+    dst = tmp / name
+    try:
+        shutil.copyfile(cache_path, dst)
+    except FileNotFoundError:
+        return None
+    return str(dst)
+
+
+async def _measure_group(group: dict, media_info: dict, tmp: Path, n: int) -> str | None:
+    """One group's correction, staged: a source's key frames inside its
+    stretches when at least three fall there, else exact seeks spread over
+    them; a still's one frame."""
+    import colormatch
+
+    src = group["src"]
+    if group["still"]:
+        times, keys = [0.0], False
+    else:
+        spans = colormatch._merged(group["spans"])
+        found = colormatch.key_samples(await colormatch.key_times(src, spans))
+        times, keys = (found, True) if found else (colormatch.correction_times_over(spans), False)
+    pre = color_mod.convert_filters({"convert": group["convert"]} if group["convert"] else None)
+    for _ in range(2):
+        cube = await colormatch.correction_lut(src, times, head=group["head"], pre=pre,
+                                               amount=float(group["amount"]), keys=keys)
+        if cube is None:
+            return None
+        staged = _staged(cube, tmp, f"correct{n}.cube")
+        if staged:
+            return staged
+    raise ValueError(f"the colour correction of '{src}' could not be kept: render again")
+
+
+async def _prepare_correction(resolved: dict, media_info: dict, tmp: Path) -> None:
+    """Measure each group of ``_mark_correction`` once
+    (``colormatch.correction_lut``, cached by the source's identity and the
+    sampling), stage its cube in the render's folder and hand it to every
+    clip of the group; a group whose frames need nothing gets none. Sampled
+    on the original source through the chain's head tag and HDR conversion,
+    as the chain shows it before the correction."""
+    table = resolved.get("_correct") or {}
+    cubes = table.setdefault("cubes", {})
+    for track in resolved.get("tracks", []):
+        for clip in track.get("clips", []) if track.get("kind") in ("video", "overlay") else []:
+            cells = (clip.get("split") or {}).get("cells") if isinstance(clip.get("split"), dict) else None
+            for marked in [clip, *(c for c in cells or [] if isinstance(c, dict))]:
+                mark = marked.get("_correct")
+                if not mark or "cube" in mark:
+                    continue
+                key = mark["key"]
+                if key not in cubes:
+                    cubes[key] = await _measure_group(table["groups"][key], media_info, tmp, len(cubes))
+                mark["cube"] = cubes[key]
+
+
+async def _prepare_match(resolved: dict, media_info: dict, tmp: Path) -> None:
     """match_color pre-pass: sample target + reference frames (ffmpeg, in
     the RGB the chain's head tag implies), bake the quantile-curve .cube
     LUT(s) into the tool's match cache (``colormatch.match_lut``, reused
-    across calls), inject `_match` for the compiler. Ramp
-    mode bakes TWO LUTs (clip start matched to ramp_from's frame, clip end
-    to ramp_to's) that the compiler dissolves between. Sampling reads the
-    ORIGINAL source (stab/slow-mo don't move color), so ordering vs the
-    other pre-passes doesn't matter."""
+    across calls), stage them in the render's folder and inject `_match` for
+    the compiler. Ramp mode bakes TWO LUTs (clip start matched to
+    ramp_from's frame, clip end to ramp_to's) that the compiler dissolves
+    between. Both sides are sampled as the timeline shows them: the target
+    through its own correction, the reference through the correction of the
+    clip that shows that second of it (none when that clip is not
+    corrected), or, when no clip does, the one a clip of it would get from
+    the project. Sampling reads the ORIGINAL source (stab/slow-mo don't move
+    color), so ordering vs the other pre-passes doesn't matter."""
     import colormatch
 
+    table = resolved.setdefault("_correct", {"groups": {}, "stretches": []})
+    cubes = table.setdefault("cubes", {})
+    proj = resolved.get("project") or {}
+    staged_n = [0]
+
     def head(path: str, spec=None) -> str:
-        mi = media_info.get(path) or {}
-        return color_mod.tag_filter(
-            color_mod.head_tags(spec, mi.get("color"), mi.get("height")))
+        return _head_for(path, media_info, spec)
+
+    async def group_cube(key: str, group: dict) -> str | None:
+        if key not in cubes:
+            table["groups"].setdefault(key, group)
+            cubes[key] = await _measure_group(group, media_info, tmp, len(cubes))
+        return cubes[key]
+
+    async def ref_pre(path: str, t: float) -> list[str]:
+        """The reference as the timeline shows it."""
+        for spath, a, b, key in table.get("stretches", []):
+            if spath == path and a <= t <= b:
+                return correction_filters(await group_cube(key, table["groups"][key])) if key else []
+        amount = color_mod.correct_amount((proj.get("color") or {}).get("correct")) \
+            if isinstance(proj.get("color"), dict) else 0.0
+        if amount <= 0.0:
+            return []
+        dur = float((media_info.get(path) or {}).get("duration") or t + 1.0)
+        h = head(path)
+        key = f"{path}|{amount:.4f}||{h}|ref@{t:.3f}"
+        group = {"src": path, "amount": amount, "convert": "", "head": h, "still": False,
+                 "spans": [[max(0.0, t - 1.0), min(dur, t + 1.0)]]}
+        return correction_filters(await group_cube(key, group))
+
+    async def staged(cube: str) -> str:
+        for _ in range(2):
+            copy = _staged(cube, tmp, f"match{staged_n[0]}.cube")
+            if copy:
+                staged_n[0] += 1
+                return copy
+        raise ValueError("a colour match could not be kept: render again")
 
     for track in resolved.get("tracks", []):
         if track.get("kind") != "video":
@@ -399,6 +614,8 @@ async def _prepare_match(resolved: dict, media_info: dict) -> None:
             match = col.get("match") if isinstance(col, dict) else None
             if not match or not clip.get("src"):
                 continue
+            mark = clip.get("_correct")
+            target_pre = correction_filters(mark.get("cube")) if mark else []
             src = clip["src"]
             cin = float(clip.get("in", 0.0))
             cout = clip.get("out")
@@ -415,21 +632,24 @@ async def _prepare_match(resolved: dict, media_info: dict) -> None:
                 cube = await colormatch.match_lut(
                     src, colormatch.sample_window(tt, cin, hi),
                     rp, colormatch.sample_window(rt, 0.0, rt + 0.15), strength,
-                    target_head=src_head, ref_head=head(rp))
-                clip["_match"] = {"cube": cube}
+                    target_head=src_head, ref_head=head(rp), target_pre=target_pre,
+                    ref_pre=await ref_pre(rp, rt))
+                clip["_match"] = {"cube": await staged(cube)}
             else:
                 pa, ta = colormatch.parse_ref(match["ramp_from"])
                 pb, tb = colormatch.parse_ref(match["ramp_to"])
                 ca = await colormatch.match_lut(
                     src, colormatch.sample_window(cin + 0.05, cin, hi),
                     pa, colormatch.sample_window(ta, 0.0, ta + 0.15), strength,
-                    target_head=src_head, ref_head=head(pa))
+                    target_head=src_head, ref_head=head(pa), target_pre=target_pre,
+                    ref_pre=await ref_pre(pa, ta))
                 cb = await colormatch.match_lut(
                     src, colormatch.sample_window(cout - 0.05, cin, hi),
                     pb, colormatch.sample_window(tb, 0.0, tb + 0.15), strength,
-                    target_head=src_head, ref_head=head(pb))
+                    target_head=src_head, ref_head=head(pb), target_pre=target_pre,
+                    ref_pre=await ref_pre(pb, tb))
                 duration = (cout - cin) / float(clip.get("speed", 1.0))
-                clip["_match"] = {"a": ca, "b": cb, "duration": duration}
+                clip["_match"] = {"a": await staged(ca), "b": await staged(cb), "duration": duration}
 
 
 def _input_args(inputs: list) -> list[str]:
@@ -524,6 +744,11 @@ def _video_encode_args(encode_args: list[str]) -> list[str]:
     return out
 
 
+# The most times a final's audio is encoded again to bring its delivered
+# true peak under the ceiling.
+PEAK_PASSES = 4
+
+
 async def _render_audio(comp: dict, resolved: dict, media_info: dict, *, mode: str,
                         span: tuple[float, float] | None, tmp: Path, issues: list[dict],
                         steps: "Steps | None" = None) -> tuple[Path, dict | None, dict | None]:
@@ -532,9 +757,11 @@ async def _render_audio(comp: dict, resolved: dict, media_info: dict, *, mode: s
     ducking and two-pass loudness. Loudness is measured over the whole
     timeline (``resolved``), so a range sounds as it does in the full render.
     A final's AAC is measured as it will be delivered; with loudness, past
-    the true-peak ceiling (the codec's overshoot), the pass runs once more
-    with the excess taken off. Returns the file, the loudness report and the
-    delivered numbers (a final only)."""
+    the true-peak ceiling (the codec's overshoot), the pass runs again with
+    its peaks held the excess lower until it is under, ``PEAK_PASSES`` times
+    at most.
+    Returns the file, the loudness report and the delivered numbers (a final
+    only)."""
     steps = steps or Steps({})
     aplan = compile_render(comp, media_info, mode=mode, streams="a", time_range=span)
     ln = ln_report = None
@@ -562,16 +789,24 @@ async def _render_audio(comp: dict, resolved: dict, media_info: dict, *, mode: s
         steps.begin("delivered")
         delivered = await _measure_delivered(str(audio_path))
         ceiling = float(aplan.loudnorm["tp"]) if ln else None
-        if ceiling is not None and delivered and delivered["true_peak_dbtp"] > ceiling + 0.05:
-            cut = delivered["true_peak_dbtp"] - ceiling + 0.1
-            await encode(aplan.graph.replace("__LOUDNORM__", f"{ln},volume=-{_f(cut)}dB"))
+        # The codec's overshoot moves with the signal: a pass still over
+        # holds the peaks its new excess lower too, and a little more each
+        # time. Only the peaks: turning the mix down lost up to 3.8 dB of
+        # loudness on a hot mix (measured).
+        cut, passes = 0.0, 0
+        while (ceiling is not None and delivered and delivered["true_peak_dbtp"] > ceiling
+               and passes < PEAK_PASSES):
+            passes += 1
+            cut = round(cut + delivered["true_peak_dbtp"] - ceiling + 0.1 * passes, 2)
+            await encode(aplan.graph.replace("__LOUDNORM__", f"{ln}," + audiofx_mod.peak_cut(ceiling, cut)))
             delivered = await _measure_delivered(str(audio_path))
-            note = (f"the encoded audio passed the {_f(ceiling)} dBTP ceiling: turned down "
-                    f"{_f(round(cut, 2))} dB")
+        if passes:
+            note = (f"the encoded audio passed the {_f(ceiling)} dBTP ceiling: its peaks were held "
+                    f"{_f(cut)} dB lower")
             if delivered:
                 note += (f", now {_f(delivered['integrated_lufs'])} LUFS at "
                          f"{_f(delivered['true_peak_dbtp'])} dBTP")
-                if delivered["true_peak_dbtp"] > ceiling + 0.05:
+                if delivered["true_peak_dbtp"] > ceiling:
                     note += ", still over: lower true_peak in audio_master"
             issues.append({"level": "warning", "where": "audio", "message": note})
         steps.end()
@@ -593,16 +828,17 @@ def frame_span(time_range: tuple[float, float], fps: float,
 def _window_plan(comp: dict, media_info: dict, t0: float, t1: float,
                  range_span: tuple[float, float] | None, total: float):
     """A window's sub-composition, the bytes it claims and its decoders'
-    threads. A window at a range's edge keeps ``WINDOW_PAD`` of clips beyond
-    it: a range may start or end inside a transition. A window that splits a
-    render or a range lies on a cut or away from every blend
+    threads. A window's side on a range's edge keeps ``WINDOW_PAD`` of clips
+    beyond it: a range may start or end inside a transition. A side that
+    splits a render or a range lies on a cut or away from every blend
     (``plan_segments``) and keeps none. The claim covers what the pass
     opens, the pad included. A window still over the budget (one that could
     not split further) runs its decoders on fewer threads, the most that
     fit, at least one: slower, but each thread holds frames of every input."""
-    pad = WINDOW_PAD if range_span and (t0 == range_span[0] or t1 == range_span[1]) else 0.0
-    pruned = window_pruned(comp, media_info, t0, t1, pad=pad)
-    a, b = max(0.0, t0 - pad), min(total, t1 + pad)
+    before = WINDOW_PAD if range_span and t0 == range_span[0] else 0.0
+    after = WINDOW_PAD if range_span and t1 == range_span[1] else 0.0
+    a, b = max(0.0, t0 - before), min(total, t1 + after)
+    pruned = window_pruned(comp, media_info, a, b)
     claim = estimate_window_bytes(comp, media_info, a, b)
     budget, threads = render_budget_bytes(), None
     if claim > budget:
@@ -660,6 +896,7 @@ async def plan_render(
     for note in speedramp_mod.ramp_notes(resolved):
         issues.append({"level": "warning", "where": "speed_ramp",
                        "message": note})
+    _mark_correction(resolved, media_info)
     resolved = speedramp_mod.expand_composition(resolved, media_info)
     proj = resolved["project"]
     total = comp_mod.compute_timeline(resolved, media_info)["duration"]
@@ -711,6 +948,11 @@ STEP_COST = {
               "video": 1.6, "join": 0.01, "delivered": 0.01},
 }
 MATCH_S = 3.0  # one colour match's sampling, whatever its clip's length
+# One source's correction, per megapixel: five frames read on one decoder
+# thread, key frames where they fall inside its stretches, else one pass
+# (measured on a busy machine: 1.3 to 2.1 s a 1080p take, 5.4 s a 4K 10-bit
+# HEVC clip, 10 s a 4K VP9 one). A source measured once is free after.
+CORRECT_S_PER_MP = 1.0
 
 
 def expected_steps(comp: dict, media_info: dict, *, mode: str, span: tuple[float, float],
@@ -721,6 +963,8 @@ def expected_steps(comp: dict, media_info: dict, *, mode: str, span: tuple[float
     fps = float(comp["project"].get("fps", 30))
     stab = slow = 0.0
     matches = 0
+    corrections = 0.0
+    measured: set[str] = set()
     for track in comp.get("tracks", []):
         for clip in track.get("clips", []) if track.get("kind") in ("video", "overlay") else []:
             if not clip.get("src"):
@@ -737,12 +981,18 @@ def expected_steps(comp: dict, media_info: dict, *, mode: str, span: tuple[float
                 slow += length / speed
             if isinstance(clip.get("color"), dict) and clip["color"].get("match"):
                 matches += 1 if clip["color"]["match"].get("ref") is not None else 2
+            mark = clip.get("_correct")
+            if mark and "cube" not in mark and mark["key"] not in measured:
+                measured.add(mark["key"])
+                corrections += max(1.0, int(mi.get("width") or 0) * int(mi.get("height") or 0) / 1e6)
     length = span[1] - span[0]
     # As the compiler decides: a final normalizes unless the master says no.
     loudness = mode == "final" and bool((comp.get("audio_master") or {}).get("loudnorm", True))
     steps = {
+        "edits": edit.expected_seconds(comp, media_info),
         "stabilize": stab * cost["stabilize"],
         "slow motion": slow * cost["slow motion"],
+        "colour correction": corrections * CORRECT_S_PER_MP,
         "colour match": matches * MATCH_S,
         "loudness": total * cost["loudness"] if loudness else 0.0,
         "audio": length * cost["audio"],
@@ -861,9 +1111,12 @@ async def _run_render(plan: RenderPlan, progress, cancelled, landing, peak: Peak
         windows = plan_segments(comp, media_info, render_budget_bytes(), span=span) or [span]
         steps = Steps(expected_steps(comp, media_info, mode=mode, span=span, total=total,
                                      canvas=canvas, windows=len(windows)), progress, factor)
-        for name, prepare in (("stabilize", lambda: _prepare_stabilization(comp, media_info, tmp)),
+        for name, prepare in (("edits", lambda: edit.prepare(comp, media_info, issues=issues,
+                                                              tmp=tmp)),
+                              ("stabilize", lambda: _prepare_stabilization(comp, media_info, tmp)),
                               ("slow motion", lambda: _prepare_slowmo(comp, media_info, issues)),
-                              ("colour match", lambda: _prepare_match(comp, media_info))):
+                              ("colour correction", lambda: _prepare_correction(comp, media_info, tmp)),
+                              ("colour match", lambda: _prepare_match(comp, media_info, tmp))):
             steps.begin(name)
             await prepare()
             steps.end()
@@ -884,11 +1137,15 @@ async def _run_render(plan: RenderPlan, progress, cancelled, landing, peak: Peak
         timeout = PREVIEW_TIMEOUT_S if mode == "preview" else FINAL_TIMEOUT_S
         sliced = plan.time_range is not None or len(windows) > 1
         seg_files: list[Path] = []
+        # A window run on fewer threads to fit its memory is slower than
+        # its expected time by its own choice, not the tool's speed.
+        slowed = False
         render_plan = None
         for n, (t0, t1) in enumerate(windows):
             if len(windows) > 1:
                 logger.info("windowed render: window %d/%d (%.2f–%.2fs)", n + 1, len(windows), t0, t1)
             wcomp, claim, threads = _window_plan(comp, media_info, t0, t1, plan.time_range, total)
+            slowed = slowed or threads is not None
             if threads is not None:
                 logger.info("window %d runs its decoders on %d threads to fit its memory",
                             n + 1, threads)
@@ -925,7 +1182,7 @@ async def _run_render(plan: RenderPlan, progress, cancelled, landing, peak: Peak
             await run_ffmpeg([
                 "-f", "concat", "-safe", "0", "-i", str(concat_list),
                 "-i", str(audio_path), "-map", "0:v:0", "-map", "1:a:0",
-                "-c", "copy", "-movflags", "+faststart", out],
+                "-c", "copy", "-movflags", "+faststart", "-metadata", "comment=", out],
                 timeout=600, heavy=False, landing=landing)
             steps.end()
 
@@ -935,6 +1192,11 @@ async def _run_render(plan: RenderPlan, progress, cancelled, landing, peak: Peak
             out_info = await probe(out)
         except FileNotFoundError:
             raise ValueError(LANDED_GONE.format(name=Path(out).name)) from None
+        shown = picture_seconds(out_info)
+        want = span[1] - span[0]
+        if shown is not None and shown < want - 1.5 / float(render_plan.fps):
+            raise ValueError(SHORT_PICTURE.format(shown=shown, short=want - shown, want=want,
+                                                  name=Path(plan.out).name))
         result = {
             "output": plan.out,
             "mode": mode,
@@ -946,17 +1208,27 @@ async def _run_render(plan: RenderPlan, progress, cancelled, landing, peak: Peak
             "memory": {"limit_mb": memory_now()["limit_mb"], "peak_mb": peak.mb},
             "steps": steps.timings,
             "seconds": steps.seconds,
-            "expected_s": round(steps.total, 1),
+            # The time the start answered: corrected by the tool's history.
+            "expected_s": round(steps.total * steps.factor, 1),
             # The history learns from the video step alone: a pre-pass whose
-            # cache answered runs far under its expected time.
-            "speed": {"expected_s": round(steps.expected.get("video", 0.0), 2),
-                      "seconds": steps.timings.get("video")},
+            # cache answered runs far under its expected time. A render that
+            # slowed a window to fit its memory teaches it nothing.
+            "speed": {} if slowed else {"expected_s": round(steps.expected.get("video", 0.0), 2),
+                                        "seconds": steps.timings.get("video")},
         }
         if mode == "final" and audio_stream(out_info) is not None:
             result["audio"] = {"loudnorm": ln_report, "delivered": delivered}
         return result
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# A render whose picture came out shorter than the composition places is
+# never done: a source had less picture than its clips asked for.
+SHORT_PICTURE = ("The video came out {shown:.2f} s long, {short:.2f} s short of the {want:.2f} s the "
+                 "composition places, so the render is not done. A source has less picture than its "
+                 "clips ask for: probe_media shows where each file's picture starts. The short file "
+                 "is {name}.")
 
 
 def discard(plan: RenderPlan) -> None:
@@ -996,6 +1268,7 @@ async def render_frames(
     if errors:
         raise ValueError("Composition has errors — fix them first:\n"
                          + comp_mod.format_issues(issues))
+    _mark_correction(resolved, media_info)
     resolved = speedramp_mod.expand_composition(resolved, media_info)
 
     proj = resolved["project"]
@@ -1017,9 +1290,11 @@ async def render_frames(
         # and only they get their pre-passes.
         reach = [(max(0.0, t - SUBCLIP_PAD), min(total, t + eps + SUBCLIP_PAD)) for t in times]
         touched = spans_pruned(resolved, media_info, reach)
+        await edit.prepare(touched, media_info, issues=issues, tmp=tmp)
         await _prepare_stabilization(touched, media_info, tmp)
         await _prepare_slowmo(touched, media_info, issues)
-        await _prepare_match(touched, media_info)
+        await _prepare_correction(touched, media_info, tmp)
+        await _prepare_match(touched, media_info, tmp)
         frames: list[tuple[float, Path]] = []
         for i, t in enumerate(times):
             plan = compile_render(

@@ -64,7 +64,7 @@ def test_follow_controller_deadzone_holds_still():
 def test_follow_controller_safety_beats_the_speed_cap():
     # Subject sprints 400 px/s — even at max smoothness the SAFETY pull
     # keeps its center inside the crop's central 80% at every keypoint
-    # (a plain velocity clamp let an accelerating subject leave frame).
+    # (a plain velocity clamp lets an accelerating subject leave frame).
     centers = [100.0 + 400.0 * (i / 25.0) for i in range(26)]
     smoothed = track.smooth_path(_pts(centers), strength=0.0)
     xs, ys = track.follow_crop_keypoints(smoothed, 200, 360, 640, 360,
@@ -171,7 +171,7 @@ def test_track_span_follows_the_ground_truth(moving_box):
 def test_track_span_full_covers_before_the_box_time(moving_box):
     """Box drawn MID-clip (t=2, subject cx=230): the backward pass must
     extend coverage to ~0 — the whole-clip guarantee behind follow crops
-    (the first demo parked the crop for the untracked lead-in)."""
+    (without it the crop stands still through the untracked lead-in)."""
     result = track.track_span_full(str(moving_box), (200, 140, 60, 60), 2.0)
     assert result["covered_from"] < 0.15, result["covered_from"]
     pts = result["points"]

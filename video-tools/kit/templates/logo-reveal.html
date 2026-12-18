@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#stage{position:absolute;inset:0}
+.group{position:absolute;left:0;top:0;box-sizing:border-box;text-align:center}
+.mark{position:relative;margin:0 auto}
+.glow{position:absolute;left:50%;top:50%;border-radius:50%;opacity:0;pointer-events:none;
+  background:radial-gradient(closest-side, color-mix(in srgb, var(--vt-accent) 30%, transparent), transparent)}
+.mask{position:relative;width:100%;height:100%}
+.mask img{display:block;width:100%;height:100%;object-fit:contain}
+.name{margin:0 auto;font-family:var(--vt-display);font-weight:760;letter-spacing:-0.02em;line-height:1.08;
+  color:var(--vt-text);text-wrap:balance;opacity:0}
+.rule{background:var(--vt-accent);border-radius:999px;transform:scaleX(0)}
+.tagline{margin:0 auto;font-family:var(--vt-text-font);font-weight:500;line-height:1.3;color:var(--vt-muted);
+  text-wrap:balance;opacity:0}
+</style>
+<script src="/__kit__/vt-motion.js"></script>
+<script src="/__kit__/templates/common.js"></script>
+</head><body><div id="stage"></div><script>
+// The logo reveal: the logo opens out of a soft oval mask over an accent
+// glow and settles from a little larger, then the name tracks in and the
+// tagline rises under it. With no logo the name is the mark: it tracks in out
+// of a blur and an accent rule draws under it. It all pushes in slowly as it
+// holds.
+(() => {
+  'use strict';
+  const P = window.vtParams;
+  const T = vtTemplate;
+  const { seg, ease, clamp, lerp } = vtMotion;
+  const f = T.frame(3);
+  const fill = T.backdrop(P.background !== false);
+  const lead = T.lead(fill, P.logo || (window.vtBrand && window.vtBrand.logo) ? 0.1 : 0.2);
+  const stage = document.getElementById('stage');
+  const src = P.logo || (window.vtBrand && window.vtBrand.logo) || null;
+  const group = T.el('div', 'group', stage);
+  let draw = () => {};
+  window.vtRender = (t) => draw(t);
+  vt.ready(document.fonts.ready);
+  vt.ready(async () => {
+    const [picture] = await Promise.all([T.picture(src), T.fonts(`${P.name || ''} ${P.tagline || ''}`)]);
+    draw = build(picture);
+  });
+
+  function build(picture) {
+    const safe = T.safe('title', 0.012 * f.short);
+    const width = Math.min(safe.width, f.portrait ? safe.width : 0.8 * f.w);
+    group.style.width = `${width}px`;
+    let mark = null;
+    let glow = null;
+    let mask = null;
+    let markW = 0;
+    let markH = 0;
+    if (picture) {
+      const ratio = picture.naturalWidth && picture.naturalHeight ? picture.naturalWidth / picture.naturalHeight : 1;
+      const maxW = (f.portrait ? 0.62 : f.landscape ? 0.36 : 0.5) * f.w;
+      const maxH = (f.portrait ? 0.2 : 0.3) * f.h;
+      markW = Math.min(maxW, maxH * ratio);
+      markH = markW / ratio;
+      mark = T.el('div', 'mark', group);
+      Object.assign(mark.style, { width: `${markW}px`, height: `${markH}px` });
+      glow = T.el('div', 'glow', mark);
+      const gw = markW * 1.5 + markH * 0.6;
+      const gh = markH * 2.1;
+      Object.assign(glow.style, { width: `${gw}px`, height: `${gh}px`, marginLeft: `${-gw / 2}px`, marginTop: `${-gh / 2}px` });
+      mask = T.el('div', 'mask', mark);
+      picture.alt = P.name ? `${P.name} logo` : 'Logo';
+      mask.appendChild(picture);
+    }
+    const hero = !picture;
+    const name = P.name ? T.el('h1', 'name', group, P.name) : null;
+    const rule = hero ? T.el('div', 'rule', group) : null;
+    const tagline = P.tagline ? T.el('p', 'tagline', group, P.tagline) : null;
+
+    let nameSize = 0.075 * f.h;
+    let track = -0.02;
+    if (name) {
+      const base = hero ? clamp(Math.min(0.09 * f.h, 0.13 * f.w), 0.045 * f.h, 0.09 * f.h)
+        : clamp(Math.min(0.07 * f.h, 0.1 * f.w), 0.04 * f.h, 0.09 * f.h);
+      name.style.marginTop = picture ? `${base * 0.5}px` : '0';
+      nameSize = T.fitTitle(name, { size: base, width, lines: 2, lineHeight: 1.08, shrink: true }, f);
+      // A name on one line tracks in: from as open a spacing as the width
+      // leaves room for, so it never wraps or overflows on the way.
+      if (T.lineCount(name, nameSize, 1.08) === 1) {
+        name.style.whiteSpace = 'nowrap';
+        const gaps = Math.max(1, [...P.name].length - 1);
+        track = -0.02 + clamp((width - name.offsetWidth) / (gaps * nameSize), 0, hero ? 0.1 : 0.14);
+      }
+    }
+    if (rule) {
+      Object.assign(rule.style, { width: `${nameSize * 0.9}px`, height: `${Math.max(2, nameSize * 0.075)}px`,
+        margin: `${nameSize * 0.34}px auto 0` });
+    }
+    let tagSize = 0;
+    if (tagline) {
+      tagline.style.marginTop = `${nameSize * (rule ? 0.3 : 0.28)}px`;
+      tagSize = T.fitText(tagline, {
+        size: clamp(nameSize * 0.42, 0.026 * f.h, 0.045 * f.h), min: 0.022 * f.h, width, lines: 2, lineHeight: 1.3,
+      });
+    }
+    const height = group.offsetHeight;
+    group.style.left = `${(f.w - width) / 2}px`;
+    group.style.top = `${(f.h - height) / 2}px`;
+    group.style.transformOrigin = '50% 50%';
+
+    // The beats, in seconds of the build.
+    const open = 1.3;
+    // The mask opens like a spring with no bounce: from a soft point, fast,
+    // then slowing as it reaches the edges.
+    const opening = vtMotion.spring(1);
+    const nameAt = picture ? 0.6 : 0.05;
+    const ruleAt = 0.5;
+    const tagAt = picture ? 0.82 : 0.62;
+    // An ellipse of the mark's own shape, its edge soft over the outer
+    // third, wide enough at the end to clear the corners.
+    const reach = Math.SQRT2 / 0.66;
+
+    return (t) => {
+      const b = t + lead;
+      if (mask) {
+        const m = seg(b, 0, open, opening);
+        const rx = Math.max(0.01, m * reach * markW / 2);
+        const ry = Math.max(0.01, m * reach * markH / 2);
+        const gradient = m >= 1 ? 'none'
+          // The mask reads only the alpha of its gradient.
+          : `radial-gradient(${rx}px ${ry}px at 50% 50%, #000 66%, transparent 100%)`;
+        mask.style.maskImage = gradient;
+        mask.style.webkitMaskImage = gradient;
+      }
+      if (picture) {
+        const settle = seg(b, 0, 1.4, ease.arrive);
+        T.pose(mask, { scale: lerp(1.14, 1, settle), blur: (1 - seg(b, 0, 0.6, ease.arrive)) * 0.01 * f.short });
+        const g = seg(b, 0, 0.9, ease.arrive);
+        glow.style.opacity = String(g * lerp(0.9, 0.4, seg(b, 0.6, 1.2, ease.move)));
+        glow.style.transform = `scale(${lerp(0.5, 1, g)})`;
+      }
+      if (name) {
+        const s = seg(b, nameAt, hero ? 1.1 : 0.7, ease.arrive);
+        name.style.opacity = String(seg(b, nameAt, hero ? 0.5 : 0.4, ease.arrive));
+        name.style.letterSpacing = `${lerp(track, -0.02, s)}em`;
+        name.style.transform = hero ? `scale(${lerp(1.06, 1, s)})` : `translateY(${(1 - s) * 0.25 * nameSize}px)`;
+        name.style.filter = hero && s < 0.999 ? `blur(${(1 - s) * 0.12 * nameSize}px)` : '';
+      }
+      if (rule) rule.style.transform = `scaleX(${Math.max(0, seg(b, ruleAt, 0.55, ease.overshoot(1.2)))})`;
+      if (tagline) {
+        const s = seg(b, tagAt, 0.5, ease.arrive);
+        T.pose(tagline, { y: (1 - s) * 0.5 * tagSize, opacity: seg(b, tagAt, 0.3, ease.arrive) });
+      }
+      group.style.transform = `scale(${T.drift(t, f, 0.018)})`;
+    };
+  }
+})();
+</script></body></html>

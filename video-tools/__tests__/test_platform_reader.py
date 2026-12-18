@@ -1,10 +1,10 @@
 """The released platform reads this entry as the catalog publishes it: the
 catalog reader takes the entry from this registry file, then the manifest
 parser, the platform floor, the manifest hash and the install's compose
-check, taken from the platform's code at the commit the publish ledger names
-for 2.0.0 and run with the platform's own interpreter. The test skips, saying
-why, when the platform checkout, its interpreter, the ledger or that commit
-is not beside this repository."""
+check, taken from the platform's code at the tag of its 2.0.0 release and run
+with the platform's own interpreter. The test skips, saying why, when no
+checkout of the platform with that tag, or no interpreter of the platform, is
+beside this repository."""
 
 import json
 import re
@@ -17,10 +17,8 @@ import pytest
 
 ENTRY = Path(__file__).resolve().parents[1]
 CATALOG = ENTRY.parent
-PLATFORM = CATALOG.parent / "oto-dock"
-PYTHON = PLATFORM / "proxy" / "venv" / "bin" / "python"
-LEDGER = CATALOG.parent / "otodock-release-check" / "published.log"
-RELEASE = "2.0.0"
+PYTHON = CATALOG.parent / "oto-dock" / "proxy" / "venv" / "bin" / "python"
+RELEASE = "v2.0.0"
 
 # Run inside the platform's own proxy folder: what an install of RELEASE
 # does with the entry, printed as one JSON line. The catalog reader's one
@@ -34,6 +32,7 @@ from core.config import deployment
 from services.community import community_catalog
 from services.mcp import compose_rewrite
 from services.mcp.mcp_manifest_parse import _parse_manifest
+from storage.mcp import mcp_store
 
 folder, registry_file = Path(sys.argv[1]), Path(sys.argv[2])
 
@@ -41,6 +40,8 @@ async def _this_registry(url, etag):
     assert url == community_catalog.REGISTRY_RAW_URL
     return json.loads(registry_file.read_text()), None, 200
 community_catalog._http_get_json = _this_registry
+# A fresh install holds no setting of this entry, and no database runs here.
+mcp_store.get_mcp_config_values = lambda name: {}
 registry = asyncio.run(community_catalog.fetch_registry())
 entry = {m.get("name"): m for m in registry.get("mcps", [])}[folder.name]
 manifest = _parse_manifest(folder / "manifest.json")
@@ -56,25 +57,22 @@ print(json.dumps({
 """
 
 
-def _release_commit() -> str:
-    if not LEDGER.is_file():
-        pytest.skip("the publish ledger is not beside this repository")
-    for line in LEDGER.read_text().splitlines():
-        if f"publish OtoDock {RELEASE} " in line:
-            return line.split()[1]
-    pytest.skip(f"the publish ledger names no {RELEASE}")
+def _released_platform() -> Path:
+    for repo in sorted(CATALOG.parent.glob("oto-dock*")):
+        tag = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{RELEASE}"],
+                             capture_output=True, check=False)
+        if tag.returncode == 0:
+            return repo
+    pytest.skip(f"no checkout of the platform with the tag {RELEASE} is beside this repository")
 
 
 def test_the_released_platform_reads_the_entry_as_published(tmp_path):
-    if not (PLATFORM / ".git").exists() or not PYTHON.is_file():
-        pytest.skip("the platform checkout and its interpreter are not beside this repository")
-    commit = _release_commit()
+    if not PYTHON.is_file():
+        pytest.skip("the platform's interpreter is not beside this repository")
+    repo = _released_platform()
     archive = tmp_path / "platform.tar"
     with archive.open("wb") as out:
-        made = subprocess.run(["git", "-C", str(PLATFORM), "archive", commit, "proxy", "VERSIONS.md"],
-                              stdout=out, stderr=subprocess.PIPE, check=False)
-    if made.returncode:
-        pytest.skip(f"the platform checkout lacks {RELEASE}'s commit: {made.stderr.decode().strip()[:120]}")
+        subprocess.run(["git", "-C", str(repo), "archive", RELEASE, "proxy", "VERSIONS.md"], stdout=out, check=True)
     platform = tmp_path / "platform"
     with tarfile.open(archive) as tar:
         tar.extractall(platform, filter="data")

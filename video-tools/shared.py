@@ -529,17 +529,19 @@ def opened_name(path: str | os.PathLike[str]):
         os.close(fd)
 
 
-def open_capture(path: str | os.PathLike[str]):
+def open_capture(path: str | os.PathLike[str], threads: int | None = None):
     """An OpenCV capture of ``path``, opened through ``opened_name`` by
     OpenCV's FFmpeg reader alone (``fftools`` sets its lists and switches
     the other readers off): the capture holds a descriptor of its own once
-    open, so this one closes at once. Blocking: a thread runs it."""
+    open, so this one closes at once. ``threads`` caps its decoder's
+    threads, each of which holds frames. Blocking: a thread runs it."""
     import cv2
 
     import fftools  # noqa: F401  (OpenCV's reader settings, before its first capture)
 
+    params = [cv2.CAP_PROP_N_THREADS, threads] if threads else []
     with opened_name(path) as name:
-        return cv2.VideoCapture(name, cv2.CAP_FFMPEG)
+        return cv2.VideoCapture(name, cv2.CAP_FFMPEG, params)
 
 
 def safe_write_bytes(container_path: str, data: bytes) -> None:
@@ -683,9 +685,13 @@ def cleanup_partials(container_path: str) -> None:
         os.close(fd)
 
 
+# The keys an operation may name itself by: LLMs write any of them.
+OP_TYPE_KEYS = ("type", "op", "operation", "action")
+
+
 def _op_type(op: dict) -> str:
-    """Extract operation type — LLMs may use 'type', 'op', 'operation', or 'action'."""
-    return op.get("type") or op.get("op") or op.get("operation") or op.get("action") or ""
+    """An operation's name, under any of ``OP_TYPE_KEYS``."""
+    return next((op[key] for key in OP_TYPE_KEYS if op.get(key)), "")
 
 
 def _normalize_operations(ops) -> list[dict]:

@@ -145,8 +145,8 @@ def test_final_render_hits_loudness_target(demo_comp):
     assert m, proc.stderr[-500:]
     measured = float(json.loads(m[-1].group(0))["input_i"])
     assert abs(measured - (-16.0)) < 1.5, f"final render measured {measured} LUFS"
-    # loudnorm emits 192 kHz and AAC would settle on 96 kHz (finals shipped
-    # that way until 0.4.2); the master bus must land on the timeline's 48 kHz.
+    # loudnorm emits 192 kHz and AAC would settle on 96 kHz: the master bus
+    # must land on the timeline's 48 kHz.
     a = audio_stream(_run(probe(str(out))))
     assert a["codec_name"] == "aac" and int(a["sample_rate"]) == 48000, a
 
@@ -183,8 +183,8 @@ def test_segmented_render_bounds_memory_and_matches_single_pass(
     windows at hard cuts, (b) produce the same timeline as the single
     graph, and (c) hold ffmpeg's peak RSS well under the single-graph
     render, which buffers ~the whole decoded timeline in filtergraph
-    queues (the original OOM: a 70 s 1080p comp at 12.7 GB on a 15 GB
-    host — scaled down here to 48 s at 320x180)."""
+    queues (12.7 GB for a 70 s 1080p comp, scaled down here to 48 s at
+    320x180)."""
     import fftools
 
     comp = comp_mod.new_composition({"width": 320, "height": 180, "fps": 30})
@@ -324,9 +324,9 @@ def test_segmented_final_render_keeps_loudness_and_streams(
 
 
 def test_image_clip_with_transition_renders(assets):
-    """Regression: an image clip xfading into a video. The image chain used
-    to apply setpts after fps, wiping the CFR metadata xfade requires —
-    ffmpeg aborted with EINVAL (-22) and wrote nothing."""
+    """An image clip xfading into a video. An image chain with setpts after
+    fps wipes the CFR metadata xfade requires: ffmpeg aborts with EINVAL
+    (-22) and writes nothing."""
     comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
     comp["tracks"][0]["clips"] = [
         {"image": str(assets["logo"]), "duration": 2.0},
@@ -345,10 +345,10 @@ def test_image_clip_with_transition_renders(assets):
 
 
 def test_transition_after_concat_renders(assets):
-    """Regression: a transition on the LAST clip of a ≥3-clip base track.
-    The pairwise fold feeds a concat-produced accumulator into xfade — before
-    timebase normalization (settb=AVTB) ffmpeg aborted the graph with EINVAL
-    and the render produced nothing."""
+    """A transition on the LAST clip of a ≥3-clip base track. The pairwise
+    fold feeds a concat-produced accumulator into xfade: without timebase
+    normalization (settb=AVTB) ffmpeg aborts the graph with EINVAL and the
+    render produces nothing."""
     comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
     comp["tracks"][0]["clips"] = [
         {"src": str(assets["clip1"]), "in": 0, "out": 1.5},
@@ -438,17 +438,17 @@ def test_duck_dips_music_under_voiceover_clip(tmp_path):
     base = tmp_path / "base.mp4"
     music = tmp_path / "music200.wav"
     vo = tmp_path / "vo2k.wav"
-    _ff("-f", "lavfi", "-i", "color=c=black:size=320x180:rate=30:duration=6",
-        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=6",
+    _ff("-f", "lavfi", "-i", "color=c=black:size=320x180:rate=30:duration=10",
+        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=10",
         "-shortest", "-c:v", "libx264", "-preset", "veryfast",
         "-c:a", "aac", "-pix_fmt", "yuv420p", str(base))
-    _ff("-f", "lavfi", "-i", "sine=frequency=200:duration=6",
+    _ff("-f", "lavfi", "-i", "sine=frequency=200:duration=10",
         "-c:a", "pcm_s16le", str(music))
     _ff("-f", "lavfi", "-i", "sine=frequency=2000:duration=2",
         "-c:a", "pcm_s16le", str(vo))
 
     comp = comp_mod.new_composition({"width": 320, "height": 180, "fps": 30})
-    comp["tracks"][0]["clips"] = [{"src": str(base), "in": 0, "out": 6}]
+    comp["tracks"][0]["clips"] = [{"src": str(base), "in": 0, "out": 10}]
     comp["tracks"].append({"kind": "audio", "clips": [
         {"src": str(music), "start": 0, "duck": True},
         {"src": str(vo), "start": 2},
@@ -472,8 +472,103 @@ def test_duck_dips_music_under_voiceover_clip(tmp_path):
         return float(m.group(1))
 
     during_vo = band200_mean_volume(2.4, 3.8)   # VO active (2.0–4.0)
-    after_vo = band200_mean_volume(4.6, 5.8)    # VO gone, release settled
+    after_vo = band200_mean_volume(8.5, 9.8)    # VO gone, release settled
     assert after_vo - during_vo >= 3.0, (during_vo, after_vo)
+
+
+def test_a_muted_audio_clip_is_not_heard_and_does_not_dip_the_music(tmp_path):
+    """A ducked bed at 200 Hz, a muted second bed at 700 Hz and a muted
+    2 kHz voice from 2 to 4 s, over a silent base: neither muted clip is
+    heard, and the bed does not dip where the muted voice would speak."""
+    base = tmp_path / "base.mp4"
+    _ff("-f", "lavfi", "-i", "color=c=black:size=320x180:rate=30:duration=10",
+        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=10",
+        "-shortest", "-c:v", "libx264", "-preset", "veryfast",
+        "-c:a", "aac", "-pix_fmt", "yuv420p", str(base))
+    tones = {}
+    for hz, seconds in ((200, 10), (700, 10), (2000, 2)):
+        tones[hz] = tmp_path / f"tone{hz}.wav"
+        _ff("-f", "lavfi", "-i", f"sine=frequency={hz}:duration={seconds}",
+            "-c:a", "pcm_s16le", str(tones[hz]))
+
+    comp = comp_mod.new_composition({"width": 320, "height": 180, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"src": str(base), "in": 0, "out": 10}]
+    comp["tracks"].append({"kind": "audio", "clips": [
+        {"src": str(tones[200]), "start": 0, "duck": True},
+        {"src": str(tones[700]), "start": 0, "mute": True},
+        {"src": str(tones[2000]), "start": 2, "mute": True},
+    ]})
+    comp["audio_master"] = {"gain_db": 0, "loudnorm": False}
+    path = tmp_path / "muted.vproj.json"
+    comp_mod.save_composition(str(path), comp)
+    out = _run(renderer.render_composition(str(path), same_path, mode="final"))["output"]
+
+    def band(hz, t0, t1):
+        proc = subprocess.run(
+            [FFMPEG, "-hide_banner", "-i", out, "-vn",
+             "-af", (f"atrim=start={t0}:end={t1},asetpts=PTS-STARTPTS,"
+                     f"bandpass=f={hz}:w=50,bandpass=f={hz}:w=50,volumedetect"),
+             "-f", "null", "-"], capture_output=True, text=True)
+        m = re.search(r"mean_volume:\s*(-?[\d.]+) dB", proc.stderr)
+        assert m, proc.stderr[-800:]
+        return float(m.group(1))
+
+    bed = band(200, 8.5, 9.8)
+    assert bed > -30, f"the bed plays ({bed} dB)"
+    assert band(700, 0.5, 9.5) < bed - 30, "the muted bed is heard"
+    assert band(2000, 2.4, 3.8) < bed - 30, "the muted voice is heard"
+    assert abs(band(200, 2.4, 3.8) - bed) < 1.0, "the bed dips under a muted voice"
+
+
+def test_the_duck_holds_through_a_phrase_pause_and_lets_the_music_back_after_speech(tmp_path):
+    """A voice at -20 dBFS speaks 2.0 to 3.5 s and 4.2 to 5.7 s, a pause of
+    0.7 s between. The music stays about 10 dB or more down under the
+    words, still 7 dB or more down in the pause, and is back within 1 dB
+    once nobody has spoken for a few seconds: as professionals mix a voice
+    over a bed (14 dB over it in its pauses with the bed 6 dB under in the
+    gaps)."""
+    base = tmp_path / "base.mp4"
+    music = tmp_path / "music200.wav"
+    vo = tmp_path / "vo2k.wav"
+    _ff("-f", "lavfi", "-i", "color=c=black:size=320x180:rate=30:duration=12",
+        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=12",
+        "-shortest", "-c:v", "libx264", "-preset", "veryfast",
+        "-c:a", "aac", "-pix_fmt", "yuv420p", str(base))
+    _ff("-f", "lavfi", "-i", "sine=frequency=200:duration=12", "-af", "volume=-12dB",
+        "-c:a", "pcm_s16le", str(music))
+    # Two phrases of a 2 kHz voice at about -20 dBFS RMS (lavfi's sine is
+    # drawn at an eighth of full scale, -21 dBFS), silent between.
+    _ff("-f", "lavfi", "-i", "sine=frequency=2000:duration=3.7", "-af",
+        "volume=1dB,volume=enable='between(t,1.5,2.2)':volume=0", "-c:a", "pcm_s16le", str(vo))
+
+    comp = comp_mod.new_composition({"width": 320, "height": 180, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"src": str(base), "in": 0, "out": 12}]
+    comp["tracks"].append({"kind": "audio", "clips": [
+        {"src": str(music), "start": 0, "duck": True},
+        {"src": str(vo), "start": 2},
+    ]})
+    comp["audio_master"] = {"gain_db": 0, "loudnorm": False}
+    path = tmp_path / "pause.vproj.json"
+    comp_mod.save_composition(str(path), comp)
+    out = _run(renderer.render_composition(str(path), same_path, mode="final"))["output"]
+
+    def music_level(t0, t1):
+        proc = subprocess.run(
+            [FFMPEG, "-hide_banner", "-i", out, "-vn",
+             "-af", (f"atrim=start={t0}:end={t1},asetpts=PTS-STARTPTS,"
+                     "bandpass=f=200:w=100,volumedetect"),
+             "-f", "null", "-"], capture_output=True, text=True)
+        m = re.search(r"mean_volume:\s*(-?[\d.]+) dB", proc.stderr)
+        assert m, proc.stderr[-800:]
+        return float(m.group(1))
+
+    before = music_level(0.5, 1.8)      # nobody has spoken yet
+    words = music_level(2.6, 3.4)       # the first phrase
+    pause = music_level(3.6, 4.1)       # the phrase pause
+    back = music_level(10.8, 11.8)      # five seconds after the last word
+    assert before - words >= 10, (before, words)
+    assert before - pause >= 7, (before, pause)
+    assert abs(before - back) <= 1, (before, back)
 
 
 def _frame_diffs(path: str) -> list:
@@ -856,8 +951,8 @@ def test_quickops_match_color(tinted_clips, monkeypatch):
 
 def test_render_composition_handler_notifies_file_written(demo_comp, monkeypatch):
     """The render handler must push the output through the file-written
-    hook — without it, satellite installs never receive the deliverable
-    and the advertised display_video step 400s (hit live)."""
+    hook: without it a session on a paired computer never receives the file,
+    and the advertised display_video step answers 400."""
     import project
 
     notified = []
@@ -919,8 +1014,7 @@ def test_whip_and_luma_wipe_render(assets):
         {"src": str(assets["clip1"]), "in": 2.5, "out": 4.5, "mute": True,
          "transition_in": {"type": "luma_wipe", "duration": 0.8}},
         # An xfade AFTER the wipe: the wipe's concat reassembly must keep
-        # CFR metadata or this xfade kills the graph with EINVAL (-22) —
-        # hit live on the premium reel.
+        # CFR metadata or this xfade kills the graph with EINVAL (-22).
         {"src": str(assets["clip2"]), "in": 2.5, "out": 4.5, "mute": True,
          "transition_in": {"type": "fadeblack", "duration": 0.5}},
     ]
@@ -932,7 +1026,7 @@ def test_whip_and_luma_wipe_render(assets):
     out = Path(result["output"])
     assert out.exists() and out.stat().st_size > 0
     assert abs(result["duration"] - 6.3) < 0.2      # 8 − 0.4 − 0.8 − 0.5
-    # COLOR must survive: an unpinned wipe graph once let the mask's gray
+    # COLOR must survive: an unpinned wipe graph lets the mask's gray
     # constraint back-propagate and grayscale the whole timeline. Judge by
     # per-pixel saturation (mean RGB of a pattern averages to near-gray).
     import numpy as np
@@ -944,8 +1038,8 @@ def test_whip_and_luma_wipe_render(assets):
         sat = float((px.max(axis=2) - px.min(axis=2)).mean())
         assert sat > 15, (t, sat)
     # Mid-whip must be a coherent (wrapped, blurred) image, not static:
-    # st/ld in the per-pixel whip expr once raced across threads and
-    # rendered full-frame noise. Noise has huge neighbor gradients.
+    # st/ld in a per-pixel whip expr race across threads and render
+    # full-frame noise. Noise has huge neighbor gradients.
     png = Path(out).parent / "midwhip.png"
     _ff("-ss", "1.80", "-i", str(out), "-frames:v", "1", str(png))
     px = np.asarray(Image.open(png).convert("L"), dtype=float)
@@ -956,9 +1050,9 @@ def test_whip_and_luma_wipe_render(assets):
 def test_final_render_on_silent_timeline_skips_loudnorm(assets):
     """All-silent mix (fill clips synthesize anullsrc audio): loudnorm
     pass 1 measures input_i = -inf, which pass 2 rejects outright ("Value
-    -inf for parameter 'measured_I' out of range" → ffmpeg exit 222 killed
-    the whole render; hit live on silent drone footage). The
-    renderer must skip normalization, flag it, and still deliver."""
+    -inf for parameter 'measured_I' out of range" → ffmpeg exit 222 kills
+    the whole render). The renderer must skip normalization, flag it, and
+    still deliver."""
     comp = comp_mod.new_composition({"width": 320, "height": 180, "fps": 30})
     comp["tracks"][0]["clips"] = [
         {"fill": "#204060", "duration": 1.0},
@@ -1017,11 +1111,10 @@ def test_speed_ramp_slows_progressively(assets):
 def test_vfr_source_duration_pinned(tmp_path):
     """VFR reality check (phone/drone footage): a trimmed span of a VFR
     source decodes SHORT of span/speed — the deficit divided by the speed —
-    so xfade offsets fired late, the final fade truncated, and the
-    (sample-exact) audio drifted against the video. Found live on a
-    6-segment ramp of 24.3fps VFR drone footage (0.8 s short). The
-    duration pin (tpad clone + trim) must make the video stream match
-    compute_timeline exactly."""
+    so unpinned, xfade offsets fire late, the final fade is cut short, and
+    the (sample-exact) audio drifts against the video: 0.8 s on a 6-segment
+    ramp of 24.3fps VFR footage. The duration pin (tpad clone + trim) must
+    make the video stream match compute_timeline exactly."""
     src = tmp_path / "vfr.mp4"
     # Drop every 7th frame keeping timestamps → true VFR.
     _ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=6",
@@ -1049,7 +1142,7 @@ def test_vfr_source_duration_pinned(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Colour management (0.4.0): 709 timeline contract, HLG convert, grade mix,
+# Colour management: 709 timeline contract, HLG convert, grade mix,
 # sharpening, LUT chains, probe report, audio alignment
 # ---------------------------------------------------------------------------
 
@@ -1138,8 +1231,8 @@ def test_output_is_tagged_rec709_with_colr(assets):
 
 
 def test_fill_and_still_use_the_709_matrix(assets, color_assets):
-    # Pure green stores as Y≈173/U≈42/V≈26 through the 709 matrix; the old
-    # 601 path stored 145/54/34 (then played back as 709 — desaturated).
+    # Pure green stores as Y≈173/U≈42/V≈26 through the 709 matrix; the 601
+    # matrix stores 145/54/34 (played back as 709, desaturated).
     fill = _render_clip(assets, "fill709", {"fill": "#00ff00", "duration": 1.0})
     still = _render_clip(assets, "still709", {"image": str(color_assets["green"]),
                                               "duration": 1.0, "fit": "contain"})
@@ -1278,10 +1371,10 @@ def test_align_audio_recovers_known_offsets(sync_pair, monkeypatch):
 
 
 def test_align_audio_on_stationary_ambience(sync_pair, tmp_path, monkeypatch):
-    """Sea/wind-style ambience has no onsets — the case that broke an
-    envelope-based estimator live (drone clip: −0.019 s for a true
-    +1.750 s). Pink noise band-limited into a slowly breathing wash, re-
-    recorded 1.75 s late at −6 dB under independent noise."""
+    """Sea/wind-style ambience has no onsets, so an envelope-based estimator
+    fails on it (−0.019 s for a true +1.750 s on a drone clip). Pink noise
+    band-limited into a slowly breathing wash, re-recorded 1.75 s late at
+    −6 dB under independent noise."""
     monkeypatch.setattr(analysis, "_resolve_path", same_path)
     ref = tmp_path / "amb_ref.wav"
     _ff("-f", "lavfi", "-i",
@@ -1319,7 +1412,7 @@ def test_quickops_speed_ramp(assets, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 0.4.1: the edit_video colour contract + pq->rec709
+# The edit_video colour contract + pq->rec709
 # ---------------------------------------------------------------------------
 
 _PIN709 = ("setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
@@ -1438,6 +1531,12 @@ def test_quickops_hdr_source_passes_through(edit_assets, monkeypatch):
     assert stream_color(vs) == {"color_space": "bt2020nc", "color_transfer": "arib-std-b67",
                                 "color_primaries": "bt2020", "color_range": "tv"}
     assert vs["pix_fmt"] == "yuv420p10le"
+    # A blur too: its colours are test_framepass.py's.
+    text = _edit(edit_assets["hlg10"], [{"type": "blur_region", "box": [40, 40, 60, 60]}],
+                 root / "q_hlg_blur.mp4", monkeypatch)
+    assert "kept HLG" in text and "never tone-maps" in text, text
+    blurred = video_stream(_run(probe(str(root / "q_hlg_blur.mp4"))))
+    assert stream_color(blurred) == stream_color(vs) and blurred["pix_fmt"] == "yuv420p10le"
     # concat cannot keep it — it says so.
     text = _edit(edit_assets["tagged"], [{"type": "concat", "paths": [str(edit_assets["hlg10"])]}],
                  root / "q_concat_hdr.mp4", monkeypatch)
@@ -1457,24 +1556,21 @@ def test_quickops_gif_and_webp_keep_green_green(edit_assets, monkeypatch):
             im = Image.open(out).convert("RGB")
             r, g, b = im.getpixel((im.size[0] // 2, im.size[1] // 2))
             # A 601 read of 709 green comes out ~18/255/6 (GIF) or 20/255/9
-            # (WebP fed raw YUV) — both measured before the fix.
+            # (WebP fed raw YUV), both measured.
             assert r < 8 and b < 8 and g > 240, (out, r, g, b)
 
 
-def test_render_blurred_returns_through_the_source_matrix(edit_assets):
-    import color as color_mod
+def test_render_blurred_keeps_the_colour_its_source_means(edit_assets):
     import track
     root = edit_assets["root"]
-    for name, src in (("tagged", edit_assets["tagged"]),
+    for name, src in (("tagged", edit_assets["tagged"]), ("untagged", edit_assets["untagged"]),
                       ("sd601", edit_assets["sd601"])):
-        vs = video_stream(_run(probe(str(src))))
-        c = color_mod.edit_contract(stream_color(vs), vs.get("height"))
         out = root / f"blur_{name}.mp4"
         n = _run(track.render_blurred(str(src), str(out), lambda i, t: [(0, 0, 40, 40)],
-                                      False, False, vf=c.blur_chain()))
-        assert n > 0
-        # Outside the blurred corner the green is back on its 709 values —
-        # the pre-0.4.1 pipeline stored a 709-tagged source as 144/54/34.
+                                      _run(probe(str(src)))))
+        assert n.written > 0 and not n.damaged
+        # Outside the blurred corner the green is on its 709 values: the 601
+        # matrix would store it as 144/54/34.
         _assert_green_709(out, 300, 300)
 
 
@@ -1495,7 +1591,7 @@ def test_match_sampler_reads_in_the_declared_space(edit_assets):
 
 
 def test_pq_convert_absolute_mapping(assets, edit_assets):
-    # Measured on the sidecar: 100/203/1000/10000 nits → Y 179/211/231/235
+    # Measured: 100/203/1000/10000 nits → Y 179/211/231/235
     # (BT.1886 encode; reference white just under SDR white, nothing clips).
     for nits, want in ((100, 179), (203, 211), (1000, 231), (10000, 235)):
         out = _render_clip(assets, f"pq{nits}", {
@@ -1552,7 +1648,7 @@ def test_quickops_loudness_normalize_lands_on_48k(noisy_vo, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 0.4.3 — audio truth: latency, loudnorm modes, automation, level, rotate,
+# Audio truth: latency, loudnorm modes, automation, level, rotate,
 # caption fonts
 # ---------------------------------------------------------------------------
 
@@ -1611,7 +1707,7 @@ def test_enhance_audio_is_latency_neutral(impulse_vo, monkeypatch):
             "output_path": out}))
         assert "48 kHz" in text, text
         got, sr = _decode_mono(out)
-        # The voice chain ran 15 ms late (rnnoise 10 + limiter 5) until 0.4.3.
+        # Uncompensated, the voice chain runs 15 ms late (rnnoise 10 + limiter 5).
         assert abs(_lag_samples(src, got)) <= 1, (preset, _lag_samples(src, got))
         assert abs(len(got) - len(src)) <= sr * 0.05, (len(got), len(src))
         assert int(audio_stream(_run(probe(out)))["sample_rate"]) == 48000
@@ -1880,3 +1976,224 @@ def test_composition_captions_take_a_font_file(demo_comp, monkeypatch):
     assert ",-1,-1,0,0,100,100," in staged["ass"]          # bold + italic
     assert staged["fonts"] == ["caption.ttf"]
     assert any("declares family 'DejaVu Sans'" in w["message"] for w in result["warnings"])
+
+
+@pytest.fixture(scope="session")
+def cast_clips(tmp_path_factory):
+    """A camera-like clip (sensor noise, so it is not taken for a screen)
+    under a cool light, and a screen recording's flat frames."""
+    root = tmp_path_factory.mktemp("cast")
+    cool = root / "cool.mp4"
+    _ff("-f", "lavfi", "-i", "color=c=0x909090:s=640x360:r=30:d=3",
+        "-f", "lavfi", "-i", "testsrc2=size=240x135:rate=30:duration=3",
+        "-filter_complex", "[0][1]overlay=40:40,drawbox=x=360:y=200:w=200:h=120:color=0x404040:t=fill,"
+        "colorchannelmixer=rr=0.88:bb=1.12,noise=alls=10:allf=t,format=yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", str(cool))
+    screen = root / "screen.mp4"
+    _ff("-f", "lavfi", "-i", "color=c=white:s=640x360:r=30:d=3",
+        "-vf", "drawbox=x=0:y=0:w=640:h=50:color=0xEB5A1E:t=fill,"
+        "drawbox=x=40:y=90:w=400:h=8:color=0x3C3C3C:t=fill,drawbox=x=40:y=120:w=300:h=8:color=0x3C3C3C:t=fill",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", str(screen))
+    return {"root": root, "cool": cool, "screen": screen}
+
+
+def _cast(frame):
+    """The spread of the clip's grey wall (its background, below the
+    pattern): the largest channel's mean less the smallest's."""
+    mean = frame[250:300, 20:300].reshape(-1, 3).mean(axis=0)
+    return float(mean.max() - mean.min())
+
+
+def test_a_corrected_clip_comes_out_nearer_grey_and_a_screen_untouched(cast_clips):
+    """The same cool clip rendered without and with its own correction: the
+    corrected one's grey wall is much nearer grey, and still a little cool.
+    A screen recording with the correction on gets no step at all, so its
+    pixels are the uncorrected render's."""
+    import numpy as np
+
+    def render(src, correct, name):
+        out = _render_clip(cast_clips, name, {"src": str(src), "in": 0, "out": 2},
+                           {"correct": True} if correct else None)
+        return _frame_rgb(out, 1.0)
+    plain, fixed = render(cast_clips["cool"], False, "cool-off"), render(cast_clips["cool"], True, "cool-on")
+    assert 0.2 * _cast(plain) < _cast(fixed) < 0.7 * _cast(plain), (_cast(plain), _cast(fixed))
+    screen_off = render(cast_clips["screen"], False, "screen-off")
+    screen_on = render(cast_clips["screen"], True, "screen-on")
+    assert np.array_equal(screen_off, screen_on)
+
+
+def test_a_split_cell_is_corrected_as_its_clip_on_the_base_track(cast_clips):
+    """The cool clip in a split's cell with the project's correction on: the
+    cell's grey wall is as near grey as the clip's own on the base track, so
+    a cut into the split keeps its colour."""
+    cool = str(cast_clips["cool"])
+    whole = {"src": cool, "in": 0, "out": 2}
+    split = {"split": {"layout": "side_by_side", "cells": [{"src": cool, "in": 0}, {"src": cool, "in": 0}]},
+             "duration": 2}
+    plain = _cast(_frame_rgb(_render_clip(cast_clips, "whole-off", whole), 1.0))
+    fixed = _cast(_frame_rgb(_render_clip(cast_clips, "whole-on", whole, {"correct": True}), 1.0))
+    frame = _frame_rgb(_render_clip(cast_clips, "cells-on", split, {"correct": True}), 1.0)
+    wall = frame[260:290, 30:110].reshape(-1, 3).mean(axis=0)
+    cell = float(wall.max() - wall.min())
+    assert cell < 0.7 * plain and abs(cell - fixed) < 0.15 * plain, (plain, fixed, cell)
+
+
+def test_the_same_frame_with_its_correction_and_a_look_gives_the_same_bytes(cast_clips):
+    comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
+    comp["project"]["color"] = {"correct": True}
+    comp["tracks"][0]["clips"] = [{"src": str(cast_clips["cool"]), "in": 0, "out": 2,
+                                   "color": {"lut": "teal-orange", "strength": 0.8}}]
+    path = cast_clips["root"] / "twice.vproj.json"
+    comp_mod.save_composition(str(path), comp)
+    first, _ = _run(renderer.render_frames(str(path), same_path, [0.5, 1.5]))
+    second, _ = _run(renderer.render_frames(str(path), same_path, [0.5, 1.5]))
+    assert first == second
+
+
+def test_the_project_look_grades_the_footage_and_never_a_label_on_it(cast_clips):
+    """A brand-red label and a clip the tool made, over footage, with a
+    strong look on the project: the label's red and the made clip's colours
+    come out as they went in, within a few levels; the footage under them
+    takes the look."""
+    import numpy as np
+    from PIL import Image
+
+    root = cast_clips["root"]
+    label = root / "brand-label.png"
+    Image.new("RGBA", (200, 100), (227, 6, 19, 255)).save(label)
+    made = root / "made-card.mp4"
+    _ff("-f", "lavfi", "-i", "color=c=0x1E5AEB:s=160x90:r=30:d=3", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "12",
+        "-metadata", f"comment={renderer.color_mod.MADE_COMMENT}", str(made))
+
+    def render(look, name):
+        comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
+        if look:
+            comp["project"]["color"] = {"lut": look}
+        comp["tracks"][0]["clips"] = [{"src": str(cast_clips["cool"]), "in": 0, "out": 2}]
+        comp["tracks"].append({"kind": "overlay", "clips": [
+            {"image": str(label), "duration": 2, "start": 0, "transform": {"pos": [-160, -100]}},
+            {"src": str(made), "in": 0, "out": 2, "start": 0, "transform": {"pos": [180, 100]}}]})
+        comp["audio_master"] = {"gain_db": 0, "loudnorm": False}
+        path = root / f"{name}.vproj.json"
+        comp_mod.save_composition(str(path), comp)
+        out = _run(renderer.render_composition(str(path), same_path, mode="final"))["output"]
+        return _frame_rgb(out, 1.0)
+    plain, graded = render(None, "graphics-plain"), render("moody", "graphics-moody")
+    red = graded[45:95, 80:180].reshape(-1, 3).mean(axis=0)
+    assert np.abs(red - (227, 6, 19)).max() < 8, red
+    card = graded[245:265, 440:500].reshape(-1, 3).mean(axis=0)
+    assert np.abs(card - (30, 90, 235)).max() < 8, card
+    wall = (slice(300, 350), slice(20, 300))
+    moved = np.abs(graded[wall].mean(axis=(0, 1)) - plain[wall].mean(axis=(0, 1))).max()
+    assert moved > 8, moved
+
+
+@pytest.fixture(scope="session")
+def bar_sources(tmp_path_factory):
+    """Colour bars from a camera's three kinds of file: 8-bit and 10-bit
+    BT.709, and 8-bit BT.601 at SD."""
+    root = tmp_path_factory.mktemp("bars")
+    tags709 = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+    out = {"root": root}
+    for name, size, pix, codec, tags in (
+            ("709-8", "640x360", "yuv420p", ["-c:v", "libx264", "-crf", "4"], tags709),
+            ("709-10", "640x360", "yuv420p10le", ["-c:v", "libx265", "-x265-params", "log-level=error:lossless=1"],
+             tags709),
+            ("601-8", "720x480", "yuv420p", ["-c:v", "libx264", "-crf", "4"],
+             ["-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-colorspace", "smpte170m"])):
+        path = root / f"bars-{name}.mp4"
+        _ff("-f", "lavfi", "-i", f"smptehdbars=size={size}:rate=30:duration=2", "-pix_fmt", pix,
+            *codec, *tags, str(path))
+        out[name] = path
+    from PIL import Image
+    logo = root / "logo.png"
+    Image.new("RGBA", (120, 60), (227, 6, 19, 255)).save(logo)
+    out["logo"] = logo
+    return out
+
+
+def _bars_render(bar_sources, src, name, overlay):
+    comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"src": str(bar_sources[src]), "in": 0, "out": 1, "fit": "contain"}]
+    if overlay:
+        comp["tracks"].append({"kind": "overlay", "clips": [
+            {"image": str(bar_sources["logo"]), "duration": 1, "start": 0, "transform": {"pos": [240, 140]}},
+            {"src": str(bar_sources["709-8"]), "in": 0, "out": 1, "start": 0,
+             "transform": {"scale": 0.2, "pos": [-250, 140], "opacity": 0.8}}]})
+    comp["audio_master"] = {"gain_db": 0, "loudnorm": False}
+    path = bar_sources["root"] / f"{name}.vproj.json"
+    comp_mod.save_composition(str(path), comp)
+    return Path(_run(renderer.render_composition(str(path), same_path, mode="final"))["output"])
+
+
+@pytest.mark.parametrize("src", ["709-8", "709-10", "601-8"])
+def test_an_overlay_track_leaves_the_picture_under_it_alone(bar_sources, src):
+    """Colour bars rendered alone and under a logo and a small video in two
+    corners: outside them every stored value is the same within a level.
+    ffmpeg 7.1 sent the whole frame through RGB and back for any overlay (2
+    levels off everywhere; with a wrong matrix, pure green's Y fell from 172
+    to 144). The logo's red is stored as a red fill is."""
+    alone = _bars_render(bar_sources, src, f"bars-{src}-alone", False)
+    under = _bars_render(bar_sources, src, f"bars-{src}-under", True)
+    # The top row of bars and the grey ramp row, away from the logo.
+    for x in range(30, 560, 70):
+        for y in (60, 250):
+            a, b = _stored_yuv(alone, x, y, t=0.5), _stored_yuv(under, x, y, t=0.5)
+            assert max(abs(p - q) for p, q in zip(a, b)) <= 1.0, (src, x, y, a, b)
+    fill = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
+    fill["tracks"][0]["clips"] = [{"fill": "#E30613", "duration": 1.0}]
+    fill["audio_master"] = {"gain_db": 0, "loudnorm": False}
+    path = bar_sources["root"] / "red.vproj.json"
+    comp_mod.save_composition(str(path), fill)
+    red = Path(_run(renderer.render_composition(str(path), same_path, mode="final"))["output"])
+    logo = _stored_yuv(under, 540, 300, t=0.5)
+    assert max(abs(p - q) for p, q in zip(logo, _stored_yuv(red, 320, 180, t=0.5))) <= 1.0, logo
+
+
+
+def test_an_overlay_keeps_its_one_pixel_position(bar_sources):
+    """A white square at an odd x lands on that very column: the 4:4:4
+    blend keeps 1 px positions, where 4:2:0 rounds them to 2."""
+    from PIL import Image
+
+    root = bar_sources["root"]
+    square = root / "white-square.png"
+    Image.new("RGBA", (40, 40), (255, 255, 255, 255)).save(square)
+    comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"fill": "#000000", "duration": 1.0}]
+    comp["tracks"].append({"kind": "overlay", "clips": [
+        {"image": str(square), "duration": 1, "start": 0, "transform": {"pos": [1, 1]}}]})
+    comp["audio_master"] = {"gain_db": 0, "loudnorm": False}
+    path = root / "square.vproj.json"
+    comp_mod.save_composition(str(path), comp)
+    out = Path(_run(renderer.render_composition(str(path), same_path, mode="final"))["output"])
+    left, top = (640 - 40) // 2 + 1, (360 - 40) // 2 + 1                 # 301, 161: odd
+
+    def luma(x, y):
+        return subprocess.run([FFMPEG, "-v", "error", "-ss", "0.5", "-i", str(out), "-frames:v", "1", "-vf",
+                               f"crop=1:1:{x}:{y},format=gray", "-f", "rawvideo", "-"],
+                              capture_output=True, check=True).stdout[0]
+    inside, before, above = luma(left, top + 10), luma(left - 1, top + 10), luma(left + 10, top - 1)
+    assert inside > 200 and before < 60 and above < 60, (inside, before, above)
+
+
+def test_a_film_that_opens_on_a_made_card_is_footage(cast_clips):
+    """ffmpeg copies the first input's tags: a render whose first clip the
+    tool made must not carry the made comment, or reused as a clip it would
+    lose the project's look and correction."""
+    root = cast_clips["root"]
+    card = root / "intro-card.mp4"
+    _ff("-f", "lavfi", "-i", "color=c=0x1E5AEB:s=640x360:r=30:d=1", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+        "-metadata", f"comment={renderer.color_mod.MADE_COMMENT}", str(card))
+    comp = comp_mod.new_composition({"width": 640, "height": 360, "fps": 30})
+    comp["tracks"][0]["clips"] = [{"src": str(card), "in": 0, "out": 1},
+                                  {"src": str(cast_clips["cool"]), "in": 0, "out": 1}]
+    comp["audio_master"] = {"gain_db": 0, "loudnorm": False}
+    path = root / "made-intro.vproj.json"
+    comp_mod.save_composition(str(path), comp)
+    for mode in ("preview", "final"):
+        out = _run(renderer.render_composition(str(path), same_path, mode=mode))["output"]
+        info = _run(renderer.probe_media_paths([out]))[out]
+        assert info["made"] is False, mode
+    assert _run(renderer.probe_media_paths([str(card)]))[str(card)]["made"] is True

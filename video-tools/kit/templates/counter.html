@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#stage{position:absolute;inset:0}
+.group{position:absolute;left:0;top:0;box-sizing:border-box;text-align:center;opacity:0}
+.num{display:inline-block;margin:0;font-family:var(--vt-display);font-weight:780;letter-spacing:-0.035em;
+  line-height:1;color:var(--vt-text);white-space:nowrap;font-variant-numeric:tabular-nums lining-nums}
+.affix{color:var(--vt-accent)}
+.rule{background:var(--vt-accent);border-radius:999px;transform:scaleX(0)}
+.label{margin:0 auto;font-family:var(--vt-text-font);font-weight:500;line-height:1.25;color:var(--vt-muted);
+  text-wrap:balance;opacity:0}
+</style>
+<script src="/__kit__/vt-motion.js"></script>
+<script src="/__kit__/templates/common.js"></script>
+</head><body><div id="stage"></div><script>
+// The counter: a big number comes in at its start value, counts to its value
+// in 1.4 s on tabular figures (each digit keeps its width), an accent rule
+// draws under it and the label comes in. It all pushes in slowly as it holds.
+(() => {
+  'use strict';
+  const P = window.vtParams;
+  const T = vtTemplate;
+  const { seg, ease, times, clamp, lerp } = vtMotion;
+  const f = T.frame(3);
+  const fill = T.backdrop(P.background !== false);
+  const lead = T.lead(fill);
+  const stage = document.getElementById('stage');
+  const decimals = P.decimals || 0;
+  const from = P.start || 0;
+  const to = P.value;
+  const group = T.el('div', 'group', stage);
+  const num = T.el('div', 'num', group);
+  const prefix = P.prefix ? T.el('span', 'affix', num, P.prefix) : null;
+  const digits = T.el('span', 'digits', num, T.number(to, decimals));
+  const suffix = P.suffix ? T.el('span', 'affix', num, P.suffix) : null;
+  num.setAttribute('role', 'text');
+  num.setAttribute('aria-label', `${P.prefix || ''}${T.number(to, decimals)}${P.suffix || ''}`);
+  for (const part of [prefix, digits, suffix]) if (part) part.setAttribute('aria-hidden', 'true');
+  const rule = T.el('div', 'rule', group);
+  const label = P.label ? T.el('p', 'label', group, P.label) : null;
+  let draw = () => {};
+  window.vtRender = (t) => draw(t);
+  vt.ready(document.fonts.ready);
+  vt.ready(async () => {
+    await T.fonts(`${P.prefix || ''} ${P.suffix || ''} ${P.label || ''} ${T.number(from, decimals)} ${T.number(to, decimals)}`);
+    draw = build();
+  });
+
+  function build() {
+    const safe = T.safe('title', 0.012 * f.short);
+    // Sized on the wider of its two ends, so no value of the count overflows.
+    const wide = T.number(from, decimals).length > T.number(to, decimals).length ? from : to;
+    digits.textContent = T.number(wide, decimals);
+    const size = T.fit(num, Math.min(0.2 * f.h, 0.3 * f.w), 0.06 * f.h, () => num.offsetWidth <= safe.width * 0.92);
+    digits.textContent = T.number(from, decimals);
+    group.style.width = `${safe.width}px`;
+    rule.style.width = `${size * 0.42}px`;
+    rule.style.height = `${Math.max(2, size * 0.035)}px`;
+    rule.style.margin = `${size * 0.16}px auto 0`;
+    let labelSize = 0;
+    if (label) {
+      label.style.marginTop = `${size * 0.14}px`;
+      labelSize = T.fitText(label, {
+        size: clamp(size * 0.3, 0.032 * f.h, 0.055 * f.h), min: 0.026 * f.h, width: Math.min(safe.width, 0.8 * f.w),
+        lines: 2, lineHeight: 1.25,
+      });
+    }
+    const height = group.offsetHeight;
+    group.style.left = `${safe.left}px`;
+    group.style.top = `${(f.h - height) / 2}px`;
+    group.style.transformOrigin = '50% 50%';
+
+    // The beats, in seconds of the build.
+    const countAt = 0.3;
+    // A count settles like a spring with no bounce: quick, then slowing
+    // through the last digits, so it reads as counting for its whole time.
+    const settle = vtMotion.spring(1);
+    const ruleAt = 0.4;
+    const labelAt = 0.48;
+
+    return (t) => {
+      const b = t + lead;
+      const s = seg(b, 0, 0.5, ease.arrive);
+      T.pose(num, { y: (1 - s) * 0.12 * size, opacity: seg(b, 0, 0.3, ease.arrive), blur: (1 - s) * 0.05 * size });
+      digits.textContent = T.number(lerp(from, to, seg(b, countAt, times.count, settle)), decimals);
+      rule.style.transform = `scaleX(${Math.max(0, seg(b, ruleAt, 0.55, ease.overshoot(1.2)))})`;
+      if (label) {
+        const l = seg(b, labelAt, 0.5, ease.arrive);
+        T.pose(label, { y: (1 - l) * 0.5 * labelSize, opacity: seg(b, labelAt, 0.3, ease.arrive) });
+      }
+      group.style.opacity = '1';
+      group.style.transform = `scale(${T.drift(t, f, 0.02)})`;
+    };
+  }
+})();
+</script></body></html>

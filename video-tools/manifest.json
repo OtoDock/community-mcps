@@ -1,13 +1,15 @@
 {
   "name": "video-tools",
   "label": "Video Tools",
-  "description": "Agent-driven video editing, rendered with FFmpeg: composition timelines, transitions, captions, color grading, music sync, and analysis",
-  "version": "0.6.0",
+  "description": "Agent-driven video editing, rendered with FFmpeg: composition timelines, transitions, captions, color grading, music sync, motion graphics, charts, and 3D scenes",
+  "version": "0.7.0",
   "platform_min_version": "1.7.0",
   "category": "community",
   "author": "OtoDock",
   "author_url": "https://github.com/OtoDock/community-mcps/tree/main/video-tools",
   "license": "Apache-2.0",
+  "network_exit": true,
+  "network_access_default": false,
   "server": {
     "runtime": "docker",
     "transport": "http",
@@ -17,7 +19,7 @@
     "busy_endpoint": "/busy",
     "tool_timeout_sec": 3600,
     "url_template": "http://${docker_mcp_host}:${port}",
-    "image": "ghcr.io/otodock/video-tools:0.6.0",
+    "image": "ghcr.io/otodock/video-tools:0.7.0",
     "source": "docker:video-tools-mcp (ffmpeg + libass)",
     "proxy_callbacks": true
   },
@@ -34,10 +36,31 @@
   "exclude_from": [],
   "skills": [
     {
+      "id": "video-tools",
+      "loading": "always",
+      "file": "skills/video-tools.md",
+      "description": "What Video Tools does by the job a person brings, how to blend it, which guide to open, and its defaults (colour, sounds, camera)",
+      "default_exclude_from": []
+    },
+    {
       "id": "video-editing",
       "loading": "on_demand",
       "file": "skills/video-editing.md",
-      "description": "Video editing workflow: analyze first, compose declaratively, verify frames, beat-sync arithmetic, caption presets, color restraint",
+      "description": "Editing footage end to end: analyze first, compose, cut on the beat, transitions and edit sounds, colour correction on every clip and a look where it suits, captions, audio clean-up, speed, stabilising, reframing, tracking, logo removal, cut-outs, renders. Use for any edit of real footage.",
+      "default_exclude_from": []
+    },
+    {
+      "id": "motion-design",
+      "loading": "on_demand",
+      "file": "skills/motion-design.md",
+      "description": "Motion graphics and 3D: house rules with their numbers, templates and the brand, the label track, kinetic type, charts, recipes for a product reel, an explainer and a data story, the 3D scene format, the standard camera moves with numbers by format, and product shots with an exploded view and labels. Use for titles, labels, charts, end cards and any 3D shot.",
+      "default_exclude_from": []
+    },
+    {
+      "id": "ai-video",
+      "loading": "on_demand",
+      "file": "skills/ai-video.md",
+      "description": "AI video from a 3D reference with any connected video generator: the idea and the beats, character and location sheets, a storyboard, the blockout (built-in or in Blender), the camera by shots, the reference clip, voices, the prompt by its sections, draft, final and the cut. Use when a shot cannot be filmed and a generator should make it.",
       "default_exclude_from": []
     }
   ],

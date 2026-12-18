@@ -147,8 +147,8 @@ def test_motion_vt_t0_anchor(tmp_path, monkeypatch):
 
 def test_motion_reports_failed_subresources(tmp_path, monkeypatch):
     """A file:// ref that RESOLVES but points at a missing file renders,
-    but the result must carry the sub-resource warning (silent breakage
-    was the original bug's cost)."""
+    but the result must carry the sub-resource warning, never a broken
+    picture with no word of it."""
     monkeypatch.setattr(motion, "_resolve_path", same_path)
     out = str(tmp_path / "warn.mp4")
     missing = tmp_path / "missing-asset.png"

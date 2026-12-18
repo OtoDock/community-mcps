@@ -19,24 +19,22 @@ import json
 import re
 import shutil
 import subprocess
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
 DEFAULT_PRESET = "karaoke"
 
-# Families baked into the image (Dockerfile) — what `font` can name without
-# a font_file. Listed for the validator's hint, not enforced.
-SHIPPED_FONTS = ("Inter", "Roboto", "Comfortaa", "Montserrat", "Liberation Sans",
-                 "DejaVu Sans", "Noto Sans", "JetBrains Mono")
-
-# Per-preset defaults. font_scale is fraction of PlayResY; margin_v_scale is
-# the bottom/top margin for lower_third/top positions.
+# Per-preset defaults. font_scale is fraction of PlayResY. libass sizes Inter
+# by its ascent plus descent, so a capital is 0.509 of the size: karaoke and
+# clean draw capitals 0.029 of the height, minimal 0.026, the size measured
+# captions and subtitles keep in 9:16 and 16:9.
 PRESETS: dict[str, dict] = {
     # Active word fills with the highlight color as it is spoken (TikTok
     # karaoke). Cues of a few words, bottom-centered.
     "karaoke": {
         "font": "Inter",
-        "font_scale": 0.050,
+        "font_scale": 0.057,
         "max_words": 4,
         "per_word": False,
         "karaoke": True,
@@ -44,7 +42,7 @@ PRESETS: dict[str, dict] = {
         "outline_scale": 0.045,
         "shadow_scale": 0.020,
     },
-    # One word at a time, big and bold with a pop-in (Hormozi style).
+    # One word at a time, big and bold with a pop-in.
     "word-pop": {
         "font": "Inter",
         "font_scale": 0.062,
@@ -58,7 +56,7 @@ PRESETS: dict[str, dict] = {
     # Broadcast-style sentence cues, no per-word effects.
     "clean": {
         "font": "Inter",
-        "font_scale": 0.042,
+        "font_scale": 0.057,
         "max_words": 7,
         "per_word": False,
         "karaoke": False,
@@ -69,7 +67,7 @@ PRESETS: dict[str, dict] = {
     # Small, unobtrusive, on a translucent box.
     "minimal": {
         "font": "Inter",
-        "font_scale": 0.034,
+        "font_scale": 0.051,
         "max_words": 8,
         "per_word": False,
         "karaoke": False,
@@ -81,13 +79,25 @@ PRESETS: dict[str, dict] = {
 }
 
 _POSITION_ALIGN = {"lower_third": 2, "center": 5, "top": 8}
+# The bottom margin of the lower third, a share of the height: in a tall
+# frame the line stands above the bottom band the apps cover with their own
+# buttons and text, its centre near 0.72 of the height.
+LOWER_MARGIN = 0.13
+TALL_LOWER_MARGIN = 0.25
+# The most words a cue of a tall frame holds: at the captions' size two
+# lines, as measured reels show one to five words at a time.
+TALL_MAX_WORDS = 4
+
+
+def tall(play_w: int, play_h: int) -> bool:
+    """A tall frame, as the motion templates count one."""
+    return play_h > play_w * 1.15
 
 DEFAULT_HIGHLIGHT = "#FFD400"
 _MAX_CUE_SPAN = 3.4       # seconds a multi-word cue may cover
 # Silence gap that forces a new cue. Within-phrase word gaps in real speech
-# sit under ~0.3s; a phrase pause runs 0.5-0.9s. The original 0.8 let a
-# 0.79s pause glue two phrases into one cue ("...cove CRYSTAL") — found in
-# a full-length social-cut dress rehearsal.
+# sit under ~0.3s; a phrase pause runs 0.5-0.9s. A split at 0.8 would let a
+# 0.79s pause glue two phrases into one cue.
 _CUE_GAP_SPLIT = 0.45
 
 
@@ -103,13 +113,17 @@ class CaptionError(ValueError):
 @lru_cache(maxsize=1)
 def installed_font_families() -> frozenset | None:
     """Lower-cased family names fontconfig knows, or None where fontconfig
-    is unavailable (the check is then skipped, never failed)."""
+    is unavailable (the check is then skipped, never failed). The system's
+    families: not the families this process fetched (``fonts``), which a
+    call finds through the fetch."""
+    import os
     fc = shutil.which("fc-list")
     if not fc:
         return None
+    env = {k: v for k, v in os.environ.items() if k != "FONTCONFIG_FILE"}
     try:
         out = subprocess.run([fc, ":", "family"], capture_output=True,
-                             text=True, timeout=20).stdout
+                             text=True, timeout=20, env=env).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     names = set()
@@ -133,6 +147,117 @@ def font_file_family(path: str) -> str:
     if not family:
         raise CaptionError(f"font file '{path}' declares no family name")
     return family
+
+
+async def font_for(name):
+    """The family a caption names, found before anything renders: None when
+    libass finds it as it is (a family of the tool's list, ``fonts.py``, or
+    one fontconfig knows), and None too for a name Google Fonts lacks (the
+    validator says so). A Google Fonts family is fetched (``fonts.fetch``),
+    and libass finds it by its name through the tool's fontconfig file.
+    ``fonts.FontError`` when the fetch fails."""
+    import asyncio
+
+    import fonts
+    if not isinstance(name, str) or not name.strip() or fonts.weighted(name) is not None:
+        return None
+    installed = await asyncio.to_thread(installed_font_families)
+    if installed is not None and name.strip().lower() in installed:
+        return None
+    return await fonts.fetch(name)
+
+
+def stage_fonts(paths: list[str], fonts_dir: Path, landed: Path, max_size: int) -> str:
+    """Font files copied under names of the tool's own into ``fonts_dir``
+    (user-controlled names never reach the filtergraph), through ``landed``,
+    a folder of the call's own. → the family the first file declares: libass
+    matches a fontsdir face by that name, not by path. Blocking."""
+    import os
+
+    from shared import private_copy
+    fonts_dir.mkdir(exist_ok=True)
+    landed.mkdir(exist_ok=True)
+    first = None
+    for i, path in enumerate(paths):
+        staged = fonts_dir / (("caption" if i == 0 else f"caption-{i}") + Path(path).suffix.lower())
+        os.replace(private_copy(path, str(landed), max_size), staged)
+        first = first or staged
+    return font_file_family(str(first))
+
+
+def greek_issues(caps: dict) -> list[dict]:
+    """A warning for each font of the captions that lacks Greek letters
+    their text has: libass draws a missing letter from another font, so one
+    word mixes two fonts. ``caps`` is the resolved copy (``font_file`` and a
+    fetched family's ``_font_files`` judged paths). A source that cannot be
+    read says nothing here. Blocking."""
+    import fonts
+    try:
+        groups = _texts_by_font(caps)
+    except (CaptionError, OSError, ValueError):
+        return []
+    issues = []
+    for font, text in groups.items():
+        letters = fonts.greek_letters(text)
+        if not letters:
+            continue
+        lacks, name, category = _font_lacks(caps, font, letters)
+        if not lacks:
+            continue
+        choice = fonts.greek_choice(name, category)
+        shown = "".join(sorted(set(lacks)))[:12]
+        issues.append({"level": "warning", "where": "captions", "message": (
+            f"the text has Greek letters ({shown}) that the font {name} has no glyph for: "
+            f"libass draws them from another font, so a word mixes two fonts. Use a font with Greek, "
+            f"such as {fonts.say(choice)}.")})
+    return issues
+
+
+def _texts_by_font(caps: dict) -> dict:
+    """The captions' text by the font that draws it: None for the captions'
+    own font, a family's name for each style of an ASS source."""
+    source = caps.get("source", "")
+    ext = Path(str(source)).suffix.lower()
+    if ext == ".json":
+        return {None: " ".join(w["word"] for w in parse_transcript_json(source))}
+    if ext == ".srt":
+        return {None: " ".join(c["text"] for c in parse_srt(source))}
+    if ext != ".ass":
+        return {}
+    styles, out = {}, {}
+    for line in _read_source(source, "utf-8-sig").splitlines():
+        if line.startswith("Style:"):
+            fields = line[6:].split(",")
+            if len(fields) > 1:
+                styles[fields[0].strip()] = fields[1].strip().lstrip("@")
+        elif line.startswith("Dialogue:"):
+            fields = line[9:].split(",", 9)
+            if len(fields) == 10:
+                font = styles.get(fields[3].strip(), fields[3].strip())
+                out[font] = out.get(font, "") + " " + re.sub(r"\{[^}]*\}", "", fields[9])
+    return out
+
+
+def _font_lacks(caps: dict, font, letters: str) -> tuple[str, str | None, str | None]:
+    """``(letters lacking, the font's name, its Google Fonts category)``;
+    no letters when the font cannot be read here."""
+    import fonts
+    if font is None:
+        fetched = caps.get("_font_files")
+        if fetched:
+            return fonts.file_lacks(fetched[0], letters) or "", caps.get("font"), caps.get("_font_category")
+        if caps.get("font_file"):
+            try:
+                declared = font_file_family(caps["font_file"])
+            except CaptionError:
+                declared = Path(caps["font_file"]).name
+            return fonts.file_lacks(caps["font_file"], letters) or "", declared, None
+        font = caps.get("font") or PRESETS.get(caps.get("preset", DEFAULT_PRESET), PRESETS[DEFAULT_PRESET])["font"]
+    found = fonts.weighted(font)
+    if found is None:
+        return "", font, None
+    family = found[0]
+    return fonts.family_lacks(family, letters), family.name, None
 
 
 def ass_filter(ass_path: str, fonts_dir: str | None = None) -> str:
@@ -287,6 +412,32 @@ def hex_to_ass(hex_color: str, alpha: int = 0) -> str:
     return f"&H{alpha:02X}{b}{g}{r}&".upper()
 
 
+# An accent that falls on the first vowel of a pair keeps the pair apart; in
+# capitals the accent goes and a diaeresis on the second vowel does its job.
+_GREEK_SPLIT_PAIR = re.compile(r"([άέόύ])ι|([άέόή])υ")
+
+
+def _split_pair(m: re.Match) -> str:
+    return m.group(1) + "ϊ" if m.group(1) else m.group(2) + "ϋ"
+
+
+def upper_text(text: str) -> str:
+    """Capitals as Greek is typeset: no accent or breathing on a Greek
+    letter, a diaeresis kept. Every other script keeps its marks."""
+    text = unicodedata.normalize("NFC", text).lower()
+    text = _GREEK_SPLIT_PAIR.sub(_split_pair, text).upper()
+    out: list[str] = []
+    base_is_greek = False
+    for ch in unicodedata.normalize("NFD", text):
+        if unicodedata.combining(ch):
+            if base_is_greek and ch != "\u0308":
+                continue
+        else:
+            base_is_greek = "\u0370" <= ch <= "\u03ff"
+        out.append(ch)
+    return unicodedata.normalize("NFC", "".join(out))
+
+
 def _ts(seconds: float) -> str:
     """ASS timestamp H:MM:SS.cc."""
     seconds = max(0.0, seconds)
@@ -346,13 +497,16 @@ def build_ass(
                      for w in words]
 
     upper = cfg["uppercase"] if uppercase is None else bool(uppercase)
+    per_cue = max_words_per_cue or (min(cfg["max_words"], TALL_MAX_WORDS) if tall(play_w, play_h)
+                                    else cfg["max_words"])
     size = int(font_size or round(cfg["font_scale"] * play_h))
     # Outline/shadow proportional to font size (≈9% / 4% of the glyph height
     # reads as a solid short-form stroke without swallowing thin fonts).
     outline = max(1, round(size * 0.09)) if cfg["outline_scale"] else 0
     shadow = round(size * 0.04) if cfg["shadow_scale"] else 0
     align = _POSITION_ALIGN.get(position, 2)
-    margin_v = round(play_h * (0.13 if align != 5 else 0.02))
+    margin = TALL_LOWER_MARGIN if align == 2 and tall(play_w, play_h) else LOWER_MARGIN
+    margin_v = round(play_h * (margin if align != 5 else 0.02))
     margin_lr = round(play_w * 0.06)
 
     white = hex_to_ass("#FFFFFF")
@@ -372,6 +526,15 @@ def build_ass(
     family = _sanitize_family(font) if font else cfg["font"]
     # Style booleans are -1 (true) / 0 (false); every preset is bold.
     bold_flag = -1 if (bold is None or bold) else 0
+    # A weight in the name ("Montserrat Black") is the family's own variable
+    # file: libass draws a weight as bold or not.
+    import fonts
+    found = fonts.weighted(family)
+    if found is not None and found[0].key:
+        family = found[0].name
+    if found is not None and found[1] is not None:
+        if bold is None:
+            bold_flag = -1 if found[1] >= 600 else 0
     italic_flag = -1 if italic else 0
 
     header = f"""[Script Info]
@@ -397,15 +560,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f"Dialogue: 0,{_ts(start)},{_ts(end)},Cap,,0,0,0,,{text}"
         )
 
+    def _lingers(cues: list[list[dict]]):
+        """Each cue with its end: 0.05 s past its last word, but never past
+        the next cue's start. Two cues on screen at once are stacked by
+        libass, and the later one keeps its raised place to its end."""
+        for i, cue in enumerate(cues):
+            end = cue[-1]["end"] + 0.05
+            if i + 1 < len(cues):
+                end = max(cue[-1]["end"], min(end, cues[i + 1][0]["start"]))
+            yield cue, end
+
     if plain_cues is not None:
         for cue in plain_cues:
-            text = cue["text"].upper() if upper else cue["text"]
+            text = upper_text(cue["text"]) if upper else cue["text"]
             _event(cue["start"], cue["end"], text)
     elif cfg["per_word"]:
         # One word per event; end clamps at the next word's start so pops
         # never overlap. \t times are MILLISECONDS.
         for i, w in enumerate(words):
-            text = w["word"].upper() if upper else w["word"]
+            text = upper_text(w["word"]) if upper else w["word"]
             start = w["start"]
             hard_end = w["end"] + 0.28
             if i + 1 < len(words):
@@ -416,20 +589,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     elif cfg["karaoke"]:
         # \k durations are CENTISECONDS; each word's fill runs to the next
         # word's start so the highlight moves continuously.
-        for cue in group_words(words, max_words_per_cue or cfg["max_words"]):
+        for cue, until in _lingers(group_words(words, per_cue)):
             start, end = cue[0]["start"], cue[-1]["end"]
             parts = []
             for i, w in enumerate(cue):
                 nxt = cue[i + 1]["start"] if i + 1 < len(cue) else w["end"]
                 kdur = max(1, round((max(nxt, w["end"]) - w["start"]) * 100))
-                text = w["word"].upper() if upper else w["word"]
+                text = upper_text(w["word"]) if upper else w["word"]
                 parts.append(f"{{\\k{kdur}}}{text}")
-            _event(start, end + 0.05, " ".join(parts))
+            _event(start, until, " ".join(parts))
     else:
-        for cue in group_words(words, max_words_per_cue or cfg["max_words"]):
+        for cue, until in _lingers(group_words(words, per_cue)):
             text = " ".join(w["word"] for w in cue)
             if upper:
-                text = text.upper()
-            _event(cue[0]["start"], cue[-1]["end"] + 0.05, text)
+                text = upper_text(text)
+            _event(cue[0]["start"], until, text)
 
     return header + "\n".join(events) + "\n"

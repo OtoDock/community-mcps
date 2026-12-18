@@ -1,6 +1,10 @@
 """Windowed rendering: the estimate of a window's memory, where the timeline
 splits, and the sub-composition each window compiles from."""
 
+import copy
+import json
+from pathlib import Path
+
 import pytest
 
 import compiler
@@ -34,14 +38,28 @@ def _three_cores(monkeypatch):
 
 _THREADS = 3 + 1                      # render_threads() under _three_cores
 _FRAME = 640 * 360 * 1.5              # one yuv420 frame at the 640x360 project size
-# What every window holds besides its source frames: x264's 58 frames plus
-# one per thread at the canvas, and for each open input its decoder (three
-# frames per thread plus 4 references) at its source size and a plain
-# chain's 14 frames at the canvas.
-_X264 = (58 + _THREADS) * _FRAME      # 62 frames
-_DECODER = (3 * _THREADS + 4) * _FRAME + 14 * _FRAME    # a 640x360 input
-_LOGO_DECODER = (3 * _THREADS + 4) * 200 * 100 * 1.5 + 14 * _FRAME
-_ONE_INPUT = _X264 + _DECODER         # a window that opens one 640x360 input
+
+
+def _x264(frames: int) -> float:
+    """x264's frames for a window of ``frames``, to its lookahead and threads."""
+    return windows.X264_PLANES * min(frames + windows.X264_RAMP, 58 + 2 * _THREADS) * _FRAME
+
+
+def _input(frame: float = _FRAME, scaled: float = _FRAME) -> float:
+    """An input the window opens, whatever clips read it: its decoder at its
+    source size, its frames scaled to the canvas, its frames at the canvas."""
+    return (windows.DECODER_FRAMES_PER_THREAD * _THREADS * frame + windows.SCALED_FRAMES * scaled
+            + windows.INPUT_FRAMES * _FRAME)
+
+
+def _clip(frame: float = _FRAME, scaled: float = _FRAME) -> float:
+    """A base clip on an input of its own: the input and its chain."""
+    return _input(frame, scaled) + windows.CHAIN_FRAMES * _FRAME
+
+
+def _overlay(frame: float) -> float:
+    """An overlay on an input of its own, at its own scale."""
+    return _input(frame, frame) + windows.CHAIN_FRAMES * _FRAME
 
 
 def test_window_pruned_replaces_far_clips_and_keeps_timeline():
@@ -58,13 +76,26 @@ def test_window_pruned_replaces_far_clips_and_keeps_timeline():
 
     clips = comp_mod.base_track(pruned)["clips"]
     assert clips[0]["src"] == "a.mp4"                     # inside the window
-    assert clips[1] == {"fill": "#000000", "duration": 4.0}
-    assert clips[2]["fill"] and clips[2]["duration"] == 4.0
-    assert clips[2]["transition_in"]["type"] == "fade"    # fold math preserved
+    # The two clips after it, faded into each other, are one fill of their
+    # whole span: each fill's chain keeps its frames to the window's end.
+    assert clips[1:] == [{"fill": "#000000", "duration": 7.5}]
+    assert (comp_mod.compute_timeline(pruned, MEDIA)["duration"]
+            == comp_mod.compute_timeline(comp, MEDIA)["duration"])
 
-    # The pruned timeline is bit-identical to the original.
-    assert (comp_mod.compute_timeline(pruned, MEDIA)
-            == comp_mod.compute_timeline(comp, MEDIA))
+    # A window on the last clip: the first two make one fill, and the last
+    # keeps its fade and its place to the frame.
+    late = window_pruned(comp, MEDIA, 8.5, 11.0)
+    assert comp_mod.base_track(late)["clips"][0] == {"fill": "#000000", "duration": 8.0}
+    assert comp_mod.base_track(late)["clips"][1]["transition_in"]["type"] == "fade"
+    last = {k: v for k, v in comp_mod.compute_timeline(late, MEDIA)["base"][-1].items() if k != "index"}
+    assert last == {k: v for k, v in comp_mod.compute_timeline(comp, MEDIA)["base"][-1].items() if k != "index"}
+
+    # A run that opens with a blend keeps it, so the fold's offsets stay.
+    faded = _comp([{"src": "a.mp4", "in": 0, "out": 4},
+                   {"src": "b.mp4", "in": 0, "out": 4, "transition_in": {"type": "fade", "duration": 0.5}},
+                   {"src": "a.mp4", "in": 4, "out": 8}])
+    assert comp_mod.base_track(window_pruned(faded, MEDIA, 0.0, 3.0))["clips"][1:] == [
+        {"fill": "#000000", "duration": 8.0, "transition_in": {"type": "fade", "duration": 0.5}}]
 
     # Overlays outside the window are dropped entirely.
     ovl = [t for t in pruned["tracks"] if t.get("kind") == "overlay"][0]
@@ -75,6 +106,18 @@ def test_window_pruned_replaces_far_clips_and_keeps_timeline():
     paths = [p for _, p in plan.inputs]
     assert "b.mp4" not in paths
     assert paths == ["a.mp4", "logo.png"]
+
+
+def test_spans_pruned_keeps_the_touched_clips_in_place_between_one_fill_a_run():
+    clips = [{"src": "a.mp4", "in": 0, "out": 2}, {"src": "b.mp4", "in": 0, "out": 2},
+             {"src": "a.mp4", "in": 2, "out": 4.5}, {"src": "b.mp4", "in": 2, "out": 4},
+             {"src": "a.mp4", "in": 4, "out": 6}]
+    comp = _comp(clips)
+    pruned = windows.spans_pruned(comp, MEDIA, [(0.5, 0.6), (8.6, 8.7)])
+    kept = comp_mod.base_track(pruned)["clips"]
+    assert kept == [clips[0], {"fill": "#000000", "duration": 6.5}, clips[4]]
+    before, after = (comp_mod.compute_timeline(c, MEDIA)["base"] for c in (comp, pruned))
+    assert (after[0], after[-1]["start"], after[-1]["end"]) == (before[0], before[-1]["start"], before[-1]["end"])
 
 
 def test_window_pruned_pad_keeps_edge_clips():
@@ -107,8 +150,8 @@ def test_bare_cut_points_take_cuts_and_cut_presets_not_blends():
 
 
 def test_a_burst_of_cut_presets_splits_within_the_budget():
-    """Twenty-four 0.2 s shots joined by flash cuts, the DMC reel's burst:
-    every join is a split point, so each window fits a budget of four shots."""
+    """Twenty-four 0.2 s shots joined by cut presets, a reel's burst: every
+    join is a split point, so each window fits a budget of four shots."""
     from composition import PRESET_TRANSITIONS
     clips = [{"src": "a.mp4", "in": 0, "out": 0.2,
               **({"transition_in": {"type": PRESET_TRANSITIONS[i % len(PRESET_TRANSITIONS)],
@@ -142,31 +185,45 @@ def test_only_blends_keep_a_zone_and_a_preset_styles_less_than_a_trim():
     assert 2.5 / 2 < MIN_TRIM + SUBCLIP_PAD
 
 
+def test_a_clip_the_window_trims_opens_its_own_input():
+    """``window_pruned`` seeks into a long clip the window cuts: that clip's
+    input is its own, while another clip of the same file shares one."""
+    comp = _comp([{"src": "long.mp4", "in": 0, "out": 30}, {"src": "long.mp4", "in": 40, "out": 42}])
+    own = estimate_window_bytes(comp, LONG, 26.0, 32.0)
+    whole = estimate_window_bytes(comp, LONG, 0.0, 32.0)
+    assert own - whole == pytest.approx(_input(), rel=1e-6)          # the encoder is full in both
+
+
 def test_plan_segments_split_at_bare_cuts_within_budget():
-    comp = _comp([{"src": "a.mp4", "in": 0, "out": 2} for _ in range(6)])
-    full = estimate_window_bytes(comp, MEDIA, 0.0, 12.0)
-    # 12 s x 30 fps of source frames, six open inputs, the encoder:
-    # (360 + 6 x 8 + 62) frames = 470 frames.
-    assert full == 12 * 30 * _FRAME + 6 * _DECODER + _X264
+    media = {f"c{i}.mp4": MEDIA["a.mp4"] for i in range(6)}
+    comp = _comp([{"src": f"c{i}.mp4", "in": 0, "out": 2} for i in range(6)])
+    full = estimate_window_bytes(comp, media, 0.0, 12.0)
+    # Six open clips, each on its own file, and the encoder.
+    assert full == pytest.approx(6 * _clip() + _x264(360))
+    # Clips of one file share its input: six of them open one.
+    shared = _comp([{"src": "a.mp4", "in": 0, "out": 2} for _ in range(6)])
+    assert estimate_window_bytes(shared, MEDIA, 0.0, 12.0) == pytest.approx(
+        _input() + 6 * windows.CHAIN_FRAMES * _FRAME + _x264(360))
 
-    assert plan_segments(comp, MEDIA, full + 1) == []      # fits → single pass
+    assert plan_segments(comp, media, full + 1) == []      # fits → single pass
 
-    # A budget of one 4 s window, two open inputs: (120 + 2 x 8 + 62) = 198
-    # frames; a 6 s window (180 + 3 x 8 + 62 = 266) does not fit.
-    four = 4 * 30 * _FRAME + 2 * _DECODER + _X264
-    assert estimate_window_bytes(comp, MEDIA, 0.0, 4.0) == four
-    segs = plan_segments(comp, MEDIA, four)
+    # A budget of one 4 s window, two open clips (the window after the first
+    # also holds the clips before it, one fill); a 6 s window (three) does not fit.
+    assert estimate_window_bytes(comp, media, 0.0, 4.0) == pytest.approx(2 * _clip() + _x264(120))
+    four = estimate_window_bytes(comp, media, 4.0, 8.0)
+    assert four == pytest.approx(2 * _clip() + _x264(120) + windows.FILL_FRAMES_MAX * _FRAME)
+    segs = plan_segments(comp, media, four)
     assert [round(b - a, 6) for a, b in segs] == [4.0, 4.0, 4.0]
     assert segs[0][0] == 0.0 and segs[-1][1] == 12.0
     assert all(segs[i][1] == segs[i + 1][0] for i in range(len(segs) - 1))
 
     # A span between adjacent bare cuts that alone busts the budget stays
     # one segment — there is nowhere safe to split it.
-    segs = plan_segments(comp, MEDIA, full / 12)
+    segs = plan_segments(comp, media, full / 12)
     assert [round(b - a, 6) for a, b in segs] == [2.0] * 6
 
 
-def test_estimate_counts_overlays_rgba_and_skips_fills():
+def test_estimate_counts_overlays_rgba_and_a_fills_held_frames():
     comp = _comp(
         [{"src": "a.mp4", "in": 0, "out": 4},
          {"fill": "#101010", "duration": 4}],
@@ -176,17 +233,29 @@ def test_estimate_counts_overlays_rgba_and_skips_fills():
     media["logo.png"] = {"duration": 0.0, "still": True, "has_video": True,
                          "has_audio": False, "width": 200, "height": 100}
     est = estimate_window_bytes(comp, media, 0.0, 8.0)
-    # 4 s of source frames (project-size fallback) + the overlay in rgba;
-    # the fill costs nothing — generated on demand, never buffered. Two
-    # inputs open (the clip and the logo, each its decoder's 16 frames at its
-    # own size) and the encoder's 62 frames at the canvas.
-    assert est == (4 * 30 * 640 * 360 * 1.5 + 2 * 30 * 200 * 100 * 4
-                   + _DECODER + _LOGO_DECODER + _X264)
+    # The clip (project-size fallback) and the logo, each with its decoder
+    # and chain; the logo's 2 s in rgba; the fill's chain keeps 16 canvas
+    # frames to the window's end (it has 120 of its own); the encoder.
+    assert est == pytest.approx(_clip() + _overlay(200 * 100 * 1.5) + 2 * 30 * 200 * 100 * 4
+                                + 16 * _FRAME + _x264(240))
 
 
 LONG = dict(MEDIA)
 LONG["long.mp4"] = {"duration": 60.0, "has_video": True, "has_audio": True}
-_PER_S = 30 * 640 * 360 * 1.5   # estimate bytes per timeline second
+LONG["over.mp4"] = {"duration": 60.0, "has_video": True, "has_audio": False}
+_PER_S = 30 * 640 * 360 * 4     # an overlay's bytes per second in the window, in rgba
+
+
+def _long(clips):
+    """A cutless long timeline under a 60 s overlay of the canvas's size:
+    the overlay's in-window frames make the estimate grow with a window."""
+    return _comp(clips, tracks_extra=[{"kind": "overlay", "clips": [
+        {"src": "over.mp4", "in": 0, "out": 60, "start": 0}]}])
+
+
+def _fixed(comp, a, b) -> float:
+    """What a window of ``comp`` holds besides the overlay's frames."""
+    return estimate_window_bytes(comp, LONG, a, b) - (b - a) * _PER_S
 
 
 def test_estimate_overlay_clamped_to_window_overlap():
@@ -199,15 +268,14 @@ def test_estimate_overlay_clamped_to_window_overlap():
                          "has_audio": False, "width": 200, "height": 100}
     est = estimate_window_bytes(comp, media, 10.0, 12.0)
     # Only the overlay's 2 s inside the window count — a long watermark
-    # must not mark every window over-budget. Plus the two open inputs'
-    # decoders (8 frames each at its own size) and the encoder's 62 frames.
-    assert est == (2 * _PER_S + 2 * 30 * 200 * 100 * 4
-                   + _DECODER + _LOGO_DECODER + _X264)
+    # must not mark every window over-budget. Plus each input's decoder and
+    # chain, and the encoder.
+    assert est == pytest.approx(2 * 30 * 200 * 100 * 4 + _clip() + _overlay(200 * 100 * 1.5) + _x264(60))
 
 
 def test_plan_segments_synthetic_points_in_cutless_span():
-    comp = _comp([{"src": "long.mp4"}])
-    budget = 12 * _PER_S + _ONE_INPUT       # 12 s windows of one input
+    comp = _long([{"src": "long.mp4"}])
+    budget = 12 * _PER_S + _fixed(comp, 0.0, 12.0)    # 12 s windows
     segs = plan_segments(comp, LONG, budget)
     assert len(segs) >= 4
     assert segs[0][0] == 0.0 and segs[-1][1] == 60.0
@@ -222,7 +290,7 @@ def test_plan_segments_synthetic_points_in_cutless_span():
 
 
 def test_plan_segments_synthetic_points_avoid_transition_zones():
-    comp = _comp([
+    comp = _long([
         {"src": "long.mp4", "in": 0, "out": 30},
         {"src": "long.mp4", "in": 30, "out": 60,
          "transition_in": {"type": "fade", "duration": 1.0}},
@@ -230,7 +298,7 @@ def test_plan_segments_synthetic_points_avoid_transition_zones():
     # 59 s timeline (1 s xfade overlap), join at t=29 — no bare cuts at
     # all. A 6 s budget forces a point right at the join, which must jump
     # the zone rather than cut through the blend.
-    budget = 6 * _PER_S + _ONE_INPUT        # 6 s windows of one input
+    budget = 6 * _PER_S + _fixed(comp, 0.0, 6.0)     # 6 s windows of one clip
     segs = plan_segments(comp, LONG, budget)
     assert len(segs) >= 6
     zone = (29.0 - 1.0 - 0.5, 29.0 + 1.0 + 0.5)
@@ -243,11 +311,11 @@ def test_plan_segments_synthetic_points_avoid_transition_zones():
 
 def test_plan_segments_split_a_span_whose_furthest_window_leaves_a_short_tail():
     """A cutless 17 s timeline just over the budget: the furthest end in
-    budget (16.5 s) leaves a tail under a window, which used to give up and
-    warn though two windows fit. It splits at the last grid point that
-    leaves a window, both pieces inside the budget."""
-    comp = _comp([{"src": "long.mp4", "in": 0, "out": 17}])
-    budget = 16.5 * _PER_S + _ONE_INPUT     # 16.5 s of one input
+    budget (16.5 s) leaves a tail under a window, though two windows fit. It
+    splits at the last grid point that leaves a window, both pieces inside
+    the budget."""
+    comp = _long([{"src": "long.mp4", "in": 0, "out": 17}])
+    budget = 16.5 * _PER_S + _fixed(comp, 0.0, 16.5)  # 16.5 s of one clip
     segs = plan_segments(comp, LONG, budget)
     assert segs == [(0.0, 17.0 - MIN_WINDOW), (17.0 - MIN_WINDOW, 17.0)]
     assert all(estimate_window_bytes(comp, LONG, a, b) <= budget for a, b in segs)
@@ -262,12 +330,9 @@ def test_plan_segments_pathological_span_stays_single():
 
 def test_the_estimate_holds_the_peak_measured_on_a_1080p_render(monkeypatch):
     """Four 6 s clips of 1080p30, the last three joined by a 1 s dissolve,
-    rendered final in one pass: the encode's children peaked at 2,308 to
-    2,444 MB with ffmpeg's own thread counts, and at 2,319 MB with the
-    render's (11 for each decoder and x264). Each peak is getrusage of the
-    children, a final render of this very composition inside the
-    video-tools image, ffmpeg 7.1.5, ten cores. The estimate for the whole
-    span must hold the highest of them."""
+    rendered final in one pass in the 0.7.0 image at 11 threads, peaked at
+    1,639 MB (the table's "long 4 1080l-30 6s plain dissolve 1s"). The
+    estimate for the whole span holds it."""
     monkeypatch.setattr(windows, "render_threads", lambda: 10 + 1)
     comp = comp_mod.new_composition({"width": 1920, "height": 1080, "fps": 30})
     comp["tracks"][0]["clips"] = [
@@ -284,14 +349,13 @@ def test_the_estimate_holds_the_peak_measured_on_a_1080p_render(monkeypatch):
     assert duration == pytest.approx(21.0)            # 4 x 6 s less three 1 s overlaps
     est = estimate_window_bytes(comp, media, 0.0, duration)
     # 1080p yuv420 frame = 1920 x 1080 x 1.5 = 3,110,400 bytes; threads = 10 + 1.
-    # Source frames: 4 clips x 6 s x 30 fps = 720 frames  = 2,239,488,000
-    # Dissolves:     3 x 2 inputs x 1 s x 30 fps = 180    =   559,872,000
-    # Decoders:      4 inputs x (3 x 11 threads + 4 refs) = 148 =  460,339,200
-    # Plain chains:  4 inputs x 14 frames = 56               =   174,182,400
-    # x264:          58 + 11 threads = 69 frames             =   214,617,600
-    #                                                   total 3,648,499,200
-    assert est == pytest.approx(3_648_499_200)
-    assert est >= 2_444_000_000
+    frame = 1920 * 1080 * 1.5
+    inputs = 4 * (windows.DECODER_FRAMES_PER_THREAD * 11 + windows.SCALED_FRAMES + windows.INPUT_FRAMES) * frame
+    chains = 4 * windows.CHAIN_FRAMES * frame
+    dissolves = 3 * 2 * 30 * frame                        # both inputs over 1 s each
+    x264 = windows.X264_PLANES * (58 + 2 * 11) * frame   # past its lookahead and threads
+    assert est == pytest.approx(inputs + chains + dissolves + x264)
+    assert est >= 1_638_800_000
 
 
 def test_a_render_passes_the_estimates_thread_count_to_ffmpeg(monkeypatch):
@@ -335,7 +399,8 @@ def test_a_wider_source_and_a_transition_raise_the_estimate():
     wide = {**MEDIA, "a.mp4": {**MEDIA["a.mp4"], "width": 640, "height": 360, "fps": 30.0,
                                "pix_fmt": "yuv422p10le"}}
     plain = {**MEDIA, "a.mp4": {**wide["a.mp4"], "pix_fmt": "yuv420p"}}
-    held = 4 * 30 + 3 * _THREADS + 4                  # source frames and decoder frames
+    # Its decoder's frames and its scaled frames (the source is the canvas's size).
+    held = windows.DECODER_FRAMES_PER_THREAD * _THREADS + windows.SCALED_FRAMES
     assert (estimate_window_bytes(one, wide, 0.0, 4.0)
             - estimate_window_bytes(one, plain, 0.0, 4.0)) == pytest.approx(
                 held * 640 * 360 * (4.0 - 1.5))
@@ -416,84 +481,56 @@ def test_window_pruned_skips_subsecond_trims():
             == comp_mod.compute_timeline(comp, MEDIA))
 
 
-# The reel's burst windows as the measure saw them (``dev/video-tools``'s
-# measure_window.py, the 0.5.0 image, six cores so seven threads, ffmpeg's
-# children's high-water mark): the sources' sizes, the window's length, each
-# decoder's threads and the peak in MB. Every clip carries the reel's look.
-REEL_WINDOWS = [
-    ({(2160, 3840): 2, (1080, 1920): 7, (1920, 1080): 3}, 3.6, 7, 4190.5),
-    ({(1920, 1080): 8, (1080, 1920): 7}, 4.4, 7, 4289.5),
-    ({(1920, 1080): 8, (1080, 1920): 7}, 4.4, 4, 3921.0),
-    ({(1920, 1080): 8, (1080, 1920): 7}, 4.4, 2, 3626.1),
-    ({(1920, 1080): 8, (1080, 1920): 7}, 4.4, 1, 3441.8),
-    ({(1080, 1920): 12, (1920, 1080): 8}, 5.0, 7, 4924.4),
-]
+# Every window measured in the 0.7.0 image (final mode, ffmpeg's children's
+# high-water mark) at 4, 7 and 11 threads: single clips from 720p to 4K 10-bit
+# with and without a look, bursts of 1 to 24 clips, windows of fills, and a
+# whole reel's windows.
+# A row's clips are shots [source, in, out, look, its join?] on its canvas
+# or clips as written, its overlays [source, start, seconds, scale]; a
+# reel's row names its composition in the table.
+MEASURED = json.loads((Path(__file__).parent / "measured_windows.json").read_text(encoding="utf-8"))
+# A reel's windows read within a third of their peak. Synthetic windows
+# read within 8/5: no shape of the terms that holds every peak reads them
+# closer (bursts of short 720p and 4K shots, clips sharing a file), and none
+# of them reads under.
+SYNTHETIC_ABOVE = 8 / 5
 
 
-LOOKS = {"plain": {}, "lut": {"color": {"lut": "teal-orange"}},
-         "finish": {"vignette": 0.35, "grain": 0.34}, "zoom": {"transform": {"scale": 1.3}},
-         "reel": {"color": {"lut": "teal-orange"}, "vignette": 0.35, "grain": 0.34,
-                  "transform": {"scale": 1.3}}}
-# The synthetic matrix of the same measure: 8 or 24 shots of 0.2 s from
-# synthetic 59.94 fps sources, at seven decoder threads unless named.
-MATRIX = [
-    ((1080, 1920), "plain", 8, 7, 1447.6), ((1080, 1920), "plain", 24, 7, 3698.0),
-    ((1080, 1920), "lut", 24, 7, 4283.3), ((1080, 1920), "finish", 24, 7, 4189.0),
-    ((1080, 1920), "zoom", 24, 7, 4307.3), ((1080, 1920), "reel", 24, 7, 4666.4),
-    ((1920, 1080), "plain", 24, 7, 3485.7), ((1920, 1080), "reel", 24, 7, 4153.1),
-    ((1920, 1080), "plain", 24, 3, 2446.5), ((1920, 1080), "plain", 24, 11, 4070.6),
-    ((1920, 1080), "reel", 24, 11, 4681.6), ((3840, 2160), "reel", 8, 7, 5984.3),
-]
+def _measured_comp(table: dict, row: dict) -> tuple[dict, dict]:
+    if "comp" in row:
+        return table["comps"][row["comp"]], table["media"]
+    width, height = (int(x) for x in row["canvas"].split("x"))
+    comp = comp_mod.new_composition({"width": width, "height": height, "fps": row.get("fps", 30)})
+    comp["tracks"][0]["clips"] = [
+        {"src": c[0], "in": c[1], "out": c[2], "mute": True, **copy.deepcopy(table["looks"][c[3]]),
+         **({"transition_in": c[4]} if len(c) > 4 else {})}
+        if isinstance(c, list) else c for c in row["clips"]]
+    if row.get("overlays"):
+        comp["tracks"].append({"kind": "overlay", "clips": [
+            {"src": src, "start": start, "in": 0, "out": seconds, "mute": True,
+             **({"transform": {"scale": scale}} if scale != 1 else {})}
+            for src, start, seconds, scale in row["overlays"]]})
+    return comp, table["media"]
 
 
-@pytest.mark.parametrize(("size", "look", "shots", "threads", "peak_mb"), MATRIX)
-def test_the_estimate_holds_every_measured_synthetic_burst(monkeypatch, size, look, shots,
-                                                          threads, peak_mb):
-    monkeypatch.setattr(windows, "render_threads", lambda: threads)
-    comp = comp_mod.new_composition({"width": 1080, "height": 1920, "fps": 30})
-    pix = "yuv420p10le" if size[0] == 3840 else "yuv420p"
-    media = {f"s{i}.mp4": {"duration": 10.0, "has_video": True, "has_audio": False,
-                           "width": size[0], "height": size[1], "fps": 59.94, "pix_fmt": pix}
-             for i in range(shots)}
-    comp["tracks"][0]["clips"] = [{"src": f"s{i}.mp4", "in": 1.0, "out": 1.2, "mute": True,
-                                   **LOOKS[look]} for i in range(shots)]
-    end = comp_mod.compute_timeline(comp, media)["duration"]
-    assert estimate_window_bytes(comp, media, 0.0, end) >= peak_mb * 1e6
-
-
-def _reel_window(sizes: dict, length: float):
-    comp = comp_mod.new_composition({"width": 1080, "height": 1920, "fps": 30})
-    media, clips = {}, []
-    count = sum(sizes.values())
-    for (w, h), n in sizes.items():
-        for i in range(n):
-            name = f"{w}x{h}-{i}.mov"
-            media[name] = {"duration": 10.0, "has_video": True, "has_audio": True, "width": w,
-                           "height": h, "fps": 59.94, "pix_fmt": "yuv420p"}
-            clips.append({"src": name, "in": 0, "out": length / count, "mute": True,
-                          "color": {"lut": "teal-orange"}, "vignette": 0.35, "grain": 0.34,
-                          "transform": {"scale": 1.5, "pos": [130, 0]}})
-    comp["tracks"][0]["clips"] = clips
-    return comp, media
-
-
-@pytest.mark.parametrize(("sizes", "length", "threads", "peak_mb"), REEL_WINDOWS)
-def test_the_estimate_holds_every_measured_burst_window(monkeypatch, sizes, length, threads,
-                                                        peak_mb):
-    monkeypatch.setattr(windows, "render_threads", lambda: 7)
-    comp, media = _reel_window(sizes, length)
-    end = comp_mod.compute_timeline(comp, media)["duration"]
-    est = estimate_window_bytes(comp, media, 0.0, end, decoder_threads=threads)
-    assert est >= peak_mb * 1e6
-    # An over-estimate costs windows: it stays within a third of the peak.
-    assert est <= peak_mb * 1e6 * 4 / 3
+@pytest.mark.parametrize("row", MEASURED["rows"], ids=lambda r: f"{r['name']} at {r['threads']}")
+def test_the_estimate_holds_every_measured_window(monkeypatch, row):
+    """At or above the peak, since a low estimate is a render killed, and
+    within a third of it, since a high one costs windows. A killed window's
+    peak is only where it was stopped: the estimate stays above it."""
+    monkeypatch.setattr(windows, "render_threads", lambda: row["threads"])
+    comp, media = _measured_comp(MEASURED, row)
+    est = estimate_window_bytes(comp, media, row["t0"], row["t1"]) / 1e6
+    assert est >= row["peak_mb"]
+    if not row["killed"]:
+        assert est <= row["peak_mb"] * (4 / 3 if row.get("comp") else SYNTHETIC_ABOVE)
 
 
 def test_a_window_that_cannot_split_runs_its_decoders_on_fewer_threads(monkeypatch):
     import renderer
     monkeypatch.setattr(windows, "render_threads", lambda: 7)
     monkeypatch.setattr(renderer, "render_threads", lambda: 7)
-    comp, media = _reel_window({(1920, 1080): 8, (1080, 1920): 7}, 4.4)
+    comp, media = _measured_comp(MEASURED, next(r for r in MEASURED["rows"] if r["name"] == "mix 12 reel 0.4s"))
     end = comp_mod.compute_timeline(comp, media)["duration"]
     full = estimate_window_bytes(comp, media, 0.0, end)
     at = {t: estimate_window_bytes(comp, media, 0.0, end, decoder_threads=t) for t in range(1, 8)}
@@ -502,3 +539,30 @@ def test_a_window_that_cannot_split_runs_its_decoders_on_fewer_threads(monkeypat
         monkeypatch.setattr(renderer, "render_budget_bytes", lambda b=budget: b)
         _, claim, got = renderer._window_plan(comp, media, 0.0, end, None, end)
         assert got == threads and claim == at[threads or 7]
+
+
+def test_a_range_window_keeps_its_pad_on_the_ranges_own_edge_only(monkeypatch):
+    """A range from 5 s whose first window ends at 10 s, on the cut before a
+    dense stretch of 4K: the window keeps 3 s of clips before 5 s, where the
+    range starts, and none past 10 s. Padded on both sides it would claim the
+    4K shots of the next window and run its decoders on one thread (64 s for
+    3.8 s of a 1080p reel)."""
+    import renderer
+    media = {"light.mp4": {"duration": 30.0, "has_video": True, "has_audio": False, "width": 640,
+                           "height": 360, "fps": 30.0, "pix_fmt": "yuv420p"},
+             **{f"4k-{i}.mov": {"duration": 10.0, "has_video": True, "has_audio": False, "width": 3840,
+                                "height": 2160, "fps": 59.94, "pix_fmt": "yuv420p"} for i in range(10)}}
+    comp = comp_mod.new_composition({"width": 1080, "height": 1920, "fps": 30})
+    comp["tracks"][0]["clips"] = ([{"src": "light.mp4", "in": i, "out": i + 1, "mute": True} for i in range(10)]
+                                  + [{"src": f"4k-{i}.mov", "in": 0, "out": 1, "mute": True,
+                                      "color": {"lut": "teal-orange"}} for i in range(10)])
+    total = comp_mod.compute_timeline(comp, media)["duration"]
+    own = estimate_window_bytes(comp, media, 2.0, 10.0)
+    assert estimate_window_bytes(comp, media, 2.0, 13.0) > own
+    monkeypatch.setattr(renderer, "render_budget_bytes", lambda: own)
+    _, claim, threads = renderer._window_plan(comp, media, 5.0, 10.0, (5.0, 20.0), total)
+    assert (claim, threads) == (own, None)
+    # The range's last window keeps its pad after the range's end, none before its own start.
+    monkeypatch.setattr(renderer, "render_budget_bytes", lambda: float("inf"))
+    _, claim, _ = renderer._window_plan(comp, media, 15.0, 17.0, (5.0, 17.0), total)
+    assert claim == estimate_window_bytes(comp, media, 15.0, 20.0)

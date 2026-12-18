@@ -1,0 +1,312 @@
+{
+  "name": "video-tools-kit",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The libraries Video Tools serves to a motion page. The image's build stage installs them from the lock and build.mjs copies the files named here.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@lottiefiles/dotlottie-web": "0.83.2",
+    "animejs": "5.0.0",
+    "d3": "7.9.2",
+    "echarts": "6.1.0",
+    "katex": "0.19.1",
+    "three": "0.187.0",
+    "troika-three-text": "0.54.0"
+  },
+  "vtKit": {
+    "licenses": [
+      "CC0-1.0",
+      "Unlicense",
+      "0BSD",
+      "MIT",
+      "ISC",
+      "BSD-2-Clause",
+      "BSD-3-Clause",
+      "Zlib",
+      "Apache-2.0",
+      "OFL-1.1"
+    ],
+    "packages": {
+      "animejs": {
+        "files": [
+          "dist/bundles/anime.esm.min.js",
+          "dist/bundles/anime.umd.min.js"
+        ]
+      },
+      "three": {
+        "files": [
+          "build/three.core.js",
+          "examples/jsm/libs/draco/gltf/draco_decoder.js",
+          "examples/jsm/libs/draco/gltf/draco_decoder.wasm",
+          "examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js",
+          "examples/jsm/libs/basis/basis_transcoder.js",
+          "examples/jsm/libs/basis/basis_transcoder.wasm"
+        ],
+        "modules": [
+          "build/three.module.js",
+          "examples/jsm/controls/OrbitControls.js",
+          "examples/jsm/environments/RoomEnvironment.js",
+          "examples/jsm/exporters/GLTFExporter.js",
+          "examples/jsm/geometries/RoundedBoxGeometry.js",
+          "examples/jsm/geometries/TextGeometry.js",
+          "examples/jsm/lights/RectAreaLightUniformsLib.js",
+          "examples/jsm/lines/Line2.js",
+          "examples/jsm/lines/LineGeometry.js",
+          "examples/jsm/lines/LineMaterial.js",
+          "examples/jsm/loaders/3MFLoader.js",
+          "examples/jsm/loaders/DRACOLoader.js",
+          "examples/jsm/loaders/FontLoader.js",
+          "examples/jsm/loaders/GLTFLoader.js",
+          "examples/jsm/loaders/HDRLoader.js",
+          "examples/jsm/loaders/KTX2Loader.js",
+          "examples/jsm/loaders/MTLLoader.js",
+          "examples/jsm/loaders/OBJLoader.js",
+          "examples/jsm/loaders/PLYLoader.js",
+          "examples/jsm/loaders/STLLoader.js",
+          "examples/jsm/loaders/SVGLoader.js",
+          "examples/jsm/libs/meshopt_decoder.module.js",
+          "examples/jsm/objects/GroundedSkybox.js",
+          "examples/jsm/postprocessing/EffectComposer.js",
+          "examples/jsm/postprocessing/OutlinePass.js",
+          "examples/jsm/postprocessing/OutputPass.js",
+          "examples/jsm/postprocessing/RenderPass.js",
+          "examples/jsm/postprocessing/ShaderPass.js",
+          "examples/jsm/postprocessing/SMAAPass.js",
+          "examples/jsm/postprocessing/UnrealBloomPass.js",
+          "examples/jsm/renderers/CSS2DRenderer.js",
+          "examples/jsm/utils/BufferGeometryUtils.js",
+          "examples/jsm/utils/SkeletonUtils.js"
+        ],
+        "parts": {
+          "examples/jsm/libs/draco/": {
+            "license": "Apache-2.0",
+            "notice": "Draco, Copyright Google Inc., https://github.com/google/draco"
+          },
+          "examples/jsm/libs/basis/": {
+            "license": "Apache-2.0",
+            "notice": "Basis Universal, Copyright Binomial LLC, https://github.com/BinomialLLC/basis_universal"
+          },
+          "examples/jsm/libs/fflate.module.js": {
+            "license": "MIT",
+            "notice": "fflate, Copyright Arjun Barrett, https://github.com/101arrowz/fflate"
+          },
+          "examples/jsm/libs/ktx-parse.module.js": {
+            "license": "MIT",
+            "notice": "KTX-Parse, Copyright Don McCurdy, https://github.com/donmccurdy/KTX-Parse"
+          },
+          "examples/jsm/libs/meshopt_decoder.module.js": {
+            "license": "MIT",
+            "notice": "meshoptimizer, Copyright Arseny Kapoulkine, https://github.com/zeux/meshoptimizer"
+          },
+          "examples/jsm/libs/zstddec.module.js": {
+            "license": "MIT AND BSD-3-Clause",
+            "notice": "zstddec, Copyright Don McCurdy (MIT), with Zstandard, Copyright Meta Platforms, Inc. (BSD-3-Clause), https://github.com/donmccurdy/zstddec"
+          }
+        }
+      },
+      "troika-three-text": {
+        "modules": [
+          "dist/troika-three-text.esm.js"
+        ],
+        "parts": {
+          "dist/": {
+            "license": "MIT AND Apache-2.0",
+            "notice": "The bundle holds Typr.ts (MIT, Copyright (c) 2016 Photopea, https://github.com/fredli74/Typr.ts), fflate (MIT, Copyright (c) Arjun Barrett, https://github.com/101arrowz/fflate), woff2otf (Apache-2.0, Copyright 2012 Steffen Hanikel, modified by Artemy Tregubenko 2014, https://github.com/arty-name/woff2otf) and the unicode-font-resolver client (MIT, Copyright (c) 2023 Jason Johnston, https://github.com/lojjic/unicode-font-resolver)."
+          }
+        }
+      },
+      "troika-three-utils": {
+        "modules": [
+          "dist/troika-three-utils.esm.js"
+        ]
+      },
+      "troika-worker-utils": {
+        "modules": [
+          "dist/troika-worker-utils.esm.js"
+        ]
+      },
+      "bidi-js": {
+        "modules": [
+          "dist/bidi.mjs"
+        ]
+      },
+      "webgl-sdf-generator": {
+        "modules": [
+          "dist/webgl-sdf-generator.mjs"
+        ]
+      },
+      "d3": {
+        "files": [
+          "dist/d3.min.js"
+        ],
+        "parts": {
+          "dist/": {
+            "license": "ISC AND BSD-3-Clause AND Apache-2.0 AND MIT AND Unlicense",
+            "notice": "The bundle holds every d3 module (ISC), each with its license below. Among them: d3-ease (BSD-3-Clause, with Robert Penner's easing equations), d3-scale-chromatic with the ColorBrewer colour schemes (Apache-2.0, Copyright 2002 Cynthia Brewer, Mark Harrower, and The Pennsylvania State University), d3-geo with code of GeographicLib (MIT, Copyright 2008-2012 Charles Karney), d3-delaunay (ISC, Copyright Observable, Inc. and Mapbox), delaunator and internmap (ISC) and robust-predicates (Unlicense)."
+          }
+        },
+        "license_files": [
+          "../d3-array/LICENSE",
+          "../d3-axis/LICENSE",
+          "../d3-brush/LICENSE",
+          "../d3-chord/LICENSE",
+          "../d3-color/LICENSE",
+          "../d3-contour/LICENSE",
+          "../d3-delaunay/LICENSE",
+          "../d3-dispatch/LICENSE",
+          "../d3-drag/LICENSE",
+          "../d3-dsv/LICENSE",
+          "../d3-ease/LICENSE",
+          "../d3-fetch/LICENSE",
+          "../d3-force/LICENSE",
+          "../d3-format/LICENSE",
+          "../d3-geo/LICENSE",
+          "../d3-hierarchy/LICENSE",
+          "../d3-interpolate/LICENSE",
+          "../d3-path/LICENSE",
+          "../d3-polygon/LICENSE",
+          "../d3-quadtree/LICENSE",
+          "../d3-random/LICENSE",
+          "../d3-scale/LICENSE",
+          "../d3-scale-chromatic/LICENSE",
+          "../d3-selection/LICENSE",
+          "../d3-shape/LICENSE",
+          "../d3-time/LICENSE",
+          "../d3-time-format/LICENSE",
+          "../d3-timer/LICENSE",
+          "../d3-transition/LICENSE",
+          "../d3-zoom/LICENSE",
+          "../delaunator/LICENSE",
+          "../internmap/LICENSE",
+          "../robust-predicates/LICENSE"
+        ]
+      },
+      "echarts": {
+        "files": [
+          "dist/echarts.min.js",
+          "dist/echarts.esm.min.mjs"
+        ],
+        "license_files": [
+          "licenses/LICENSE-d3",
+          "../zrender/LICENSE",
+          "../tslib/LICENSE.txt"
+        ],
+        "parts": {
+          "dist/": {
+            "license": "Apache-2.0 AND BSD-3-Clause AND 0BSD",
+            "notice": "The bundle holds zrender (BSD-3-Clause, https://github.com/ecomfe/zrender), parts of d3 (BSD-3-Clause, licenses/LICENSE-d3) and helpers of tslib (0BSD, https://github.com/microsoft/tslib)."
+          }
+        }
+      },
+      "@lottiefiles/dotlottie-web": {
+        "to": "dotlottie-web",
+        "files": [
+          "dist/index.js",
+          "dist/dotlottie-player.wasm"
+        ],
+        "parts": {
+          "dist/dotlottie-player.wasm": {
+            "license": "MIT",
+            "notice": "Built from dotlottie-rs (MIT, https://github.com/LottieFiles/dotlottie-rs) with ThorVG (MIT, https://github.com/thorvg/thorvg)."
+          }
+        }
+      },
+      "katex": {
+        "files": [
+          "dist/katex.min.js",
+          "dist/katex.mjs"
+        ],
+        "styles": [
+          "dist/katex.min.css"
+        ],
+        "parts": {
+          "dist/fonts/": {
+            "license": "OFL-1.1",
+            "notice": "The KaTeX fonts: Copyright (c) 2009-2010 Design Science, Inc. (www.mathjax.org), Copyright (c) 2014-2018 Khan Academy (www.khanacademy.org), with Reserved Font Names KaTeX_AMS, KaTeX_Caligraphic, KaTeX_Fraktur, KaTeX_Main, KaTeX_Math, KaTeX_SansSerif, KaTeX_Script, KaTeX_Size1, KaTeX_Size2, KaTeX_Size3, KaTeX_Size4 and KaTeX_Typewriter. Licensed under the SIL Open Font License, Version 1.1, whose text is in this file."
+          }
+        }
+      }
+    },
+    "git": [
+      {
+        "name": "unicode-font-resolver-data",
+        "repo": "https://github.com/lojjic/unicode-font-resolver.git",
+        "commit": "4faa2778f9a5cefa04cc2295849fbd1f6fb50919",
+        "license": "MIT",
+        "base": "packages/data",
+        "to": "unicode-font-resolver",
+        "folders": [
+          "codepoint-index",
+          "font-meta"
+        ],
+        "files": [],
+        "license_files": [
+          "LICENSE",
+          "font-files/LICENSE"
+        ],
+        "fonts": {
+          "license": "OFL-1.1",
+          "ids": [
+            "latin",
+            "latin-ext",
+            "greek",
+            "greek-ext",
+            "cyrillic",
+            "cyrillic-ext",
+            "vietnamese",
+            "symbols",
+            "symbols-2",
+            "math"
+          ],
+          "typeforms": {
+            "sans-serif": {
+              "normal": [
+                400,
+                700
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "generated": [
+      {
+        "package": "d3",
+        "to": "d3/dist/d3.esm.mjs",
+        "wraps": "d3/dist/d3.min.js",
+        "global": "d3"
+      }
+    ],
+    "imports": {
+      "animejs": "animejs/dist/bundles/anime.esm.min.js",
+      "three": "three/build/three.module.js",
+      "three/addons/": "three/examples/jsm/",
+      "three/examples/jsm/": "three/examples/jsm/",
+      "troika-three-text": "troika-three-text/dist/troika-three-text.esm.js",
+      "troika-three-utils": "troika-three-utils/dist/troika-three-utils.esm.js",
+      "troika-worker-utils": "troika-worker-utils/dist/troika-worker-utils.esm.js",
+      "bidi-js": "bidi-js/dist/bidi.mjs",
+      "webgl-sdf-generator": "webgl-sdf-generator/dist/webgl-sdf-generator.mjs",
+      "d3": "d3/dist/d3.esm.mjs",
+      "echarts": "echarts/dist/echarts.esm.min.mjs",
+      "@lottiefiles/dotlottie-web": "dotlottie-web/dist/index.js",
+      "katex": "katex/dist/katex.mjs"
+    },
+    "hosts": [
+      {
+        "prefix": "https://cdn.jsdelivr.net/gh/lojjic/unicode-font-resolver@v1.0.1/packages/data/",
+        "to": "unicode-font-resolver/"
+      },
+      {
+        "package": "@lottiefiles/dotlottie-web",
+        "prefix": "https://cdn.jsdelivr.net/npm/@lottiefiles/dotlottie-web@{version}/dist/",
+        "to": "dotlottie-web/dist/"
+      },
+      {
+        "package": "@lottiefiles/dotlottie-web",
+        "prefix": "https://unpkg.com/@lottiefiles/dotlottie-web@{version}/dist/",
+        "to": "dotlottie-web/dist/"
+      }
+    ]
+  }
+}

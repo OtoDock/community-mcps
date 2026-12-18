@@ -1,0 +1,1661 @@
+{
+  "what": "The files of the Video Tools asset archive: CC0 HDRIs and low-poly props a 3D scene may load, and cut_out's matting model. None is in git; the image's build fetches the archive by its sha256 (dev/video-tools/build_assets.py builds it).",
+  "version": "2026.12.1",
+  "archive": {
+    "name": "video-tools-assets-2026.12.1.tar.gz",
+    "bytes": 31193178,
+    "sha256": "c6589bdf4070b974e6fcf937810b21c006af6e5fd71f248553328ee70527e66a",
+    "url": "https://github.com/OtoDock/community-mcps/releases/download/video-tools-assets-2026.12.1/video-tools-assets-2026.12.1.tar.gz"
+  },
+  "licenses_allowed": [
+    "CC0-1.0",
+    "Apache-2.0"
+  ],
+  "notes": [
+    "name is the file's path below the folder it lands in (lands_at): /app/assets, or /app/models for cut_out's model and its license. The archive holds a file at lands_at less /app/, but LICENSES/ and index.json at its root: the image's build stage moves them into assets/.",
+    "A KayKit model is packed into one .glb from its pack's .gltf, .bin and texture (made): source_sha256 and parts pin what was fetched, sha256 the file shipped.",
+    "size_m is a model's extent [x, y, z] in its own file's units (glTF's metres), in its rest pose. The packs are stylised and differ in scale: scale a prop by what it is, not by this number alone.",
+    "Poly Haven's file URLs carry no revision: the sha256 pins the bytes, and a changed file fails the fetch."
+  ],
+  "assets": [
+    {
+      "name": "hdri/studio_small_09.hdr",
+      "kind": "hdri",
+      "title": "Studio Small 09: a small studio, large softboxes on a white cyc",
+      "source": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/studio_small_09_1k.hdr",
+      "source_page": "https://polyhaven.com/a/studio_small_09",
+      "bytes": 1615248,
+      "sha256": "e7cfda5f4e98e623db12b8bfd0184e048488e4855d9c83e2751fb44a32e80c45",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://polyhaven.com/license",
+        "quote": "Our assets are all licensed as CC0, which is effectively Public Domain even in jurisdictions that do not support the Public Domain."
+      },
+      "license_file": "LICENSES/polyhaven.txt",
+      "credit": "Sergej Majboroda",
+      "lands_at": "/app/assets/hdri/studio_small_09.hdr"
+    },
+    {
+      "name": "hdri/overcast_soil_puresky.hdr",
+      "kind": "hdri",
+      "title": "Overcast Soil (Pure Sky): an overcast sky, soft and even",
+      "source": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/overcast_soil_puresky_1k.hdr",
+      "source_page": "https://polyhaven.com/a/overcast_soil_puresky",
+      "bytes": 1195816,
+      "sha256": "2dbbbbb1323a8e8989db2e8306bd13099b215539e5adba41b85738a250a7904e",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://polyhaven.com/license",
+        "quote": "Our assets are all licensed as CC0, which is effectively Public Domain even in jurisdictions that do not support the Public Domain."
+      },
+      "license_file": "LICENSES/polyhaven.txt",
+      "credit": "Sergej Majboroda (original), Jarod Guest (sky edits)",
+      "lands_at": "/app/assets/hdri/overcast_soil_puresky.hdr"
+    },
+    {
+      "name": "hdri/kloofendal_48d_partly_cloudy_puresky.hdr",
+      "kind": "hdri",
+      "title": "Kloofendal 48d Partly Cloudy (Pure Sky): a sunny midday sky with a few clouds",
+      "source": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloofendal_48d_partly_cloudy_puresky_1k.hdr",
+      "source_page": "https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky",
+      "bytes": 1435119,
+      "sha256": "fd94c84997b8a3c353b62c2125a9b44e19509956986a126e472684432a02d798",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://polyhaven.com/license",
+        "quote": "Our assets are all licensed as CC0, which is effectively Public Domain even in jurisdictions that do not support the Public Domain."
+      },
+      "license_file": "LICENSES/polyhaven.txt",
+      "credit": "Greg Zaal (original), Jarod Guest (sky edits)",
+      "lands_at": "/app/assets/hdri/kloofendal_48d_partly_cloudy_puresky.hdr"
+    },
+    {
+      "name": "hdri/venice_sunset.hdr",
+      "kind": "hdri",
+      "title": "Venice Sunset: a low warm sun over a town (golden hour)",
+      "source": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/venice_sunset_1k.hdr",
+      "source_page": "https://polyhaven.com/a/venice_sunset",
+      "bytes": 1440400,
+      "sha256": "92fe2b29b1957828fb8925a57633540bbba5bf380d9285ed553443e834249352",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://polyhaven.com/license",
+        "quote": "Our assets are all licensed as CC0, which is effectively Public Domain even in jurisdictions that do not support the Public Domain."
+      },
+      "license_file": "LICENSES/polyhaven.txt",
+      "credit": "Greg Zaal",
+      "lands_at": "/app/assets/hdri/venice_sunset.hdr"
+    },
+    {
+      "name": "hdri/shanghai_bund.hdr",
+      "kind": "hdri",
+      "title": "Shanghai Bund: a city skyline at night, neon and street light",
+      "source": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/shanghai_bund_1k.hdr",
+      "source_page": "https://polyhaven.com/a/shanghai_bund",
+      "bytes": 1640377,
+      "sha256": "77276a6b67cbf09611efc46e55871eead34e1fc6fa107db412207b91cf74697e",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://polyhaven.com/license",
+        "quote": "Our assets are all licensed as CC0, which is effectively Public Domain even in jurisdictions that do not support the Public Domain."
+      },
+      "license_file": "LICENSES/polyhaven.txt",
+      "credit": "Greg Zaal",
+      "lands_at": "/app/assets/hdri/shanghai_bund.hdr"
+    },
+    {
+      "name": "hdri/lebombo.hdr",
+      "kind": "hdri",
+      "title": "Lebombo: a living room interior, daylight through windows",
+      "source": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/lebombo_1k.hdr",
+      "source_page": "https://polyhaven.com/a/lebombo",
+      "bytes": 1476953,
+      "sha256": "a02c9615adeba91a753c3e4737c3ce7a719273df822eeaa85d24982bd43c9ecb",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://polyhaven.com/license",
+        "quote": "Our assets are all licensed as CC0, which is effectively Public Domain even in jurisdictions that do not support the Public Domain."
+      },
+      "license_file": "LICENSES/polyhaven.txt",
+      "credit": "Greg Zaal",
+      "lands_at": "/app/assets/hdri/lebombo.hdr"
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Floor.glb",
+      "kind": "model",
+      "title": "Floor tile, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Floor.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 2983,
+      "source_sha256": "8ac6a1729fa2f1e3f67b26e3a8a354e3b5550c9adb50a9aeadab12c2c1a71f37",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Floor.bin",
+          "bytes": 840,
+          "sha256": "ff5e513d1c42418298e4dd97b2722f5a288f54dd343297d9708902fcd84c2f92"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 31852,
+      "sha256": "6d39d296d3c1158d2534436bdc9722897fdebd8ce4870a8ac22310b4ba02105d",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Floor.glb",
+      "size_m": [
+        4.0,
+        1.0,
+        4.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Wall.glb",
+      "kind": "model",
+      "title": "Wall, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Wall.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 3031,
+      "source_sha256": "f8db308ddcd84a06fef240b9dc4c1282b58d4522a9c57f8f2ded89d2e4bda9e5",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Wall.bin",
+          "bytes": 840,
+          "sha256": "b6dbc22b61d9d7c97ba52434d8562ee67952fcf6458e0617d38894d15b4cdf4c"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 31900,
+      "sha256": "9be998b4f8cdd385630ae19cad74cb98ee5f4676b320e29a8c2f08e5a29daa35",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Wall.glb",
+      "size_m": [
+        4.0,
+        4.0,
+        1.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Wall_Half.glb",
+      "kind": "model",
+      "title": "Half-height wall, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Wall_Half.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 3041,
+      "source_sha256": "d085e36a997ded31bf858e0ea2348238ac0771716a22b45a688b2925eec19ad3",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Wall_Half.bin",
+          "bytes": 840,
+          "sha256": "a8ac876cd242d8d59fb8aa919697d3d412243ef3ced6c29dca267b20100334a9"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 31904,
+      "sha256": "f56c8ea3aee82c7ad34c2d2c700075712114fceccdc47a5f2ffc753a35054f8e",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Wall_Half.glb",
+      "size_m": [
+        2.0,
+        4.0,
+        1.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Doorway.glb",
+      "kind": "model",
+      "title": "Wall with a doorway, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Doorway.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 3040,
+      "source_sha256": "66115931c7daa3d1b7e63716233e9eeb30203f8209b31c8e09553c7b24b78ba1",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Doorway.bin",
+          "bytes": 1704,
+          "sha256": "3f8c90ff8c019721aff20d1b60f16dd8b689a2ad14dc5fb83be695e731d92530"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 32768,
+      "sha256": "4e3d3b5141441d3f0c99605df51a0a48c238f1dd1a4e3a9307885ff31040b239",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Doorway.glb",
+      "size_m": [
+        4.0,
+        4.0,
+        1.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Window.glb",
+      "kind": "model",
+      "title": "Wall with a window, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Window.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 3038,
+      "source_sha256": "70d73f8ed95b56be0d30ccc75f4c500a16e0e0e3f51ac7e356c90209d61d8fea",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Window.bin",
+          "bytes": 1728,
+          "sha256": "417ef9ed78bce21840c4f35f26d740fa47f42cbaf3b564157dbbe26e0f46c5e5"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 32792,
+      "sha256": "0abc0f9d7aa817a92b3755c2e8de2c0185583ef97136e6ec7d6ea2b5e685a56b",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Window.glb",
+      "size_m": [
+        4.0,
+        4.0,
+        1.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Stairs.glb",
+      "kind": "model",
+      "title": "Stairs, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Stairs.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 3012,
+      "source_sha256": "00e2fbcf6fa00482601a42cf33c5d321a12259a5ff8c6ad32ca8ea5c1c11749d",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Stairs.bin",
+          "bytes": 3992,
+          "sha256": "d91608e22f14e9b4d54fe4dcce4c180828cec2d7a475a12a585f61bd643a1de3"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 35032,
+      "sha256": "96b0c36d4f23da52784c59bde2d54ce44506181d05cee69edca55706e6122c98",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Stairs.glb",
+      "size_m": [
+        4.0,
+        4.0,
+        4.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Slope.glb",
+      "kind": "model",
+      "title": "Ramp, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Slope.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 2999,
+      "source_sha256": "c4b90c95ebaf361bfcfa6ac31e9f78fd0512d2f88733ea8366ef3d4046483458",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Slope.bin",
+          "bytes": 624,
+          "sha256": "ad886df375133620ec35d3ffad756d572f8918df3fb9a43b4ef8575a9b025f54"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 31652,
+      "sha256": "99ab160f5f3c2533717d447e13567c0a43beb3e11a74b08a123aafb944543ec0",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Slope.glb",
+      "size_m": [
+        4.0,
+        4.0,
+        4.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Cube.glb",
+      "kind": "model",
+      "title": "Cube, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Cube.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 2997,
+      "source_sha256": "97852f496522a6b9048e3a0f6f252eb2e76d19f6586cd947072fa78118614650",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Cube.bin",
+          "bytes": 840,
+          "sha256": "c8dfe476f3a170451d31d164e78f4cf02be0e6890794f21605d40db3c9b7944a"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 31864,
+      "sha256": "6637220d267ffa0687825d4293e23122aadd0b439caa510bec7b4cefbe8e8ebc",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Cube.glb",
+      "size_m": [
+        4.0,
+        4.0,
+        4.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Primitive_Pillar.glb",
+      "kind": "model",
+      "title": "Pillar, grey-box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Pillar.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 3039,
+      "source_sha256": "0c278dc30008c2dc58df01a32f42d520ec6ab03824edb9fd45d827514c244640",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Primitive_Pillar.bin",
+          "bytes": 840,
+          "sha256": "fb5904c609d17e3fb05431bba373093205f4e5a6b90545f1651de95f82cc0ba2"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 31904,
+      "sha256": "4a30b91d3ee6aae2c2fbb1225d64ff849558cefce93e6d084915c4a5e28a22cd",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Primitive_Pillar.glb",
+      "size_m": [
+        1.0,
+        4.0,
+        1.0
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Door_A.glb",
+      "kind": "model",
+      "title": "Door in its frame (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Door_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 3049,
+      "source_sha256": "67625df662d5ff5c65f820b42691783aa7625124489f55fa80a44e6127089e29",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Door_A.bin",
+          "bytes": 14768,
+          "sha256": "ffdb456d20fbbe4fa3027bdfdf4d915188d0042e70992ed846ea4952de095820"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 45852,
+      "sha256": "688144e2b52838ecdcffbfa4078f565cd356d7f19ae76581f12c8c01dc10ccfa",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Door_A.glb",
+      "size_m": [
+        1.6,
+        2.8,
+        0.546
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Box_A.glb",
+      "kind": "model",
+      "title": "Cardboard box (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Box_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 3059,
+      "source_sha256": "0827ec6ed1d62887ee1aa7189b22cc1c3408ef8a28e683eb8624bb49549ad077",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Box_A.bin",
+          "bytes": 3984,
+          "sha256": "47291c159c85aeb2a3a4f277467b6ba09a7d38bf632a8594493623d70d3f2ee3"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 35080,
+      "sha256": "507dcc82afc254d1eb41452415ff74b8747fedf0293b4a4277adbcd2aa712da6",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Box_A.glb",
+      "size_m": [
+        0.456,
+        0.509,
+        0.463
+      ]
+    },
+    {
+      "name": "models/kaykit-prototype-bits/Dummy_Base.glb",
+      "kind": "model",
+      "title": "Training dummy on a base (KayKit Prototype Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Dummy_Base.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/tree/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf",
+      "source_bytes": 13386,
+      "source_sha256": "d77b0486fed203d0ddccdc05f0f0a3a9a2e7457dcc3f1ba58b22cf86123d6f0a",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/Dummy_Base.bin",
+          "bytes": 100772,
+          "sha256": "9e7ccba077a5c549ceb7e1e342fbca0431cd1e79b3aa7d90e9d41a3340aa66e4"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/addons/kaykit_prototype_bits/Assets/gltf/prototypebits_texture.png",
+          "bytes": 29696,
+          "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 136176,
+      "sha256": "f462e3033919c52df80517410332b7c2b14606e7216577258b0d7612586af62e",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-prototype-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-prototype-bits/Dummy_Base.glb",
+      "size_m": [
+        1.943,
+        2.197,
+        0.993
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/couch.glb",
+      "kind": "model",
+      "title": "Sofa (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/couch.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3014,
+      "source_sha256": "1a5b74b3a3368870783743c5ce7baa61f45f71131dca66af80b35fd4ac63c222",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/couch.bin",
+          "bytes": 21416,
+          "sha256": "00f6c9892aa87e2894e049ba47d697307c158c5096eb41bdd44474d5e7ecf5e0"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 38380,
+      "sha256": "5ea9359e6bc3ae58cd466e6d3769dbddc0361605c2de815ed739fbfe64638930",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/couch.glb",
+      "size_m": [
+        3.0,
+        1.224,
+        1.6
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/armchair.glb",
+      "kind": "model",
+      "title": "Armchair (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/armchair.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3019,
+      "source_sha256": "5236bd9c4945fb60d5ac4d4b064c0c0c74bcded1c280b474d3899a1d84d68b25",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/armchair.bin",
+          "bytes": 17312,
+          "sha256": "7e8762add696dc52fe545c3f25d6d25331e70f2fafbdf9ea79de75a75effec2b"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 34276,
+      "sha256": "6b51f1091195b7ce00d522562cc949a8ebc9c5de848315889266df174ccbee7f",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/armchair.glb",
+      "size_m": [
+        1.8,
+        1.224,
+        1.6
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/chair_A.glb",
+      "kind": "model",
+      "title": "Chair (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/chair_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3022,
+      "source_sha256": "fdc71044f23c89c5cff9093cff18bac295c9b750e73daf3cbd8ee6ca9e930dbb",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/chair_A.bin",
+          "bytes": 16504,
+          "sha256": "8db53212634ccc983dc0e9940f2809b3951abe91d0cc8ad040cf74d7100f19a8"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 33472,
+      "sha256": "30791588df73c1d06bf9469c56063ddc13ab9c56ad1e7493de63980292251ef2",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/chair_A.glb",
+      "size_m": [
+        0.75,
+        1.258,
+        0.845
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/chair_stool.glb",
+      "kind": "model",
+      "title": "Stool (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/chair_stool.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3042,
+      "source_sha256": "6f830305b9afb97f8d77d52a92971ee237d3012db2ca1abbd4abafc2d82f4c46",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/chair_stool.bin",
+          "bytes": 10832,
+          "sha256": "c99c96e2440a55c6c08ac929493424b221b11482618229fcf8574baa93ab4566"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 27816,
+      "sha256": "02297f1ed26fe12a5f6f3694370e6bf81e690ba2c94bc0f29946badc3942f7f2",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/chair_stool.glb",
+      "size_m": [
+        0.75,
+        0.5,
+        0.75
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/table_medium.glb",
+      "kind": "model",
+      "title": "Table (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/table_medium.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 2973,
+      "source_sha256": "fd5e5fe8bbf1d3729b6bd725165d58490e9cbd8dd46ce42314b01f20951a302b",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/table_medium.bin",
+          "bytes": 9328,
+          "sha256": "0e6ba8fd006f673d946979e45487067f4e274be9bbd07816fd371578d2a37518"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 26244,
+      "sha256": "ec3290c87188c433d36b5fba12b58db32052f6c38e1ec22cc4d1b4af088133a2",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/table_medium.glb",
+      "size_m": [
+        2.0,
+        1.0,
+        2.0
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/table_low.glb",
+      "kind": "model",
+      "title": "Coffee table (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/table_low.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 2990,
+      "source_sha256": "3bf202a3ee70ee95943c26419bd5f540353a16b8b6a0b41449746f85c3319a2a",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/table_low.bin",
+          "bytes": 12408,
+          "sha256": "e9f604c5676bfa974d6d1bf45757a11d298ac40e8e7981be29d249936c8339cd"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 29344,
+      "sha256": "156ba38a462f6d43d517e1f74e296cb2fe1a39d3f15189a80c155d76e91809f1",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/table_low.glb",
+      "size_m": [
+        2.4,
+        0.5,
+        1.5
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/bed_double_A.glb",
+      "kind": "model",
+      "title": "Double bed (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/bed_double_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3011,
+      "source_sha256": "55451127bbeb9734bb88c1a761a6246eaaf89ac33eee2f703d78053719e5c4e5",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/bed_double_A.bin",
+          "bytes": 24648,
+          "sha256": "0eb1bc50981bdb0c0ff95b30b6783dc5d40fd61497a4a21165d366e301c6e53c"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 41600,
+      "sha256": "2cb4e37dbd48273c26d645d3f617022132258fdefa9b9483ea780ccfdfe03b23",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/bed_double_A.glb",
+      "size_m": [
+        3.1,
+        1.0,
+        3.0
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/bed_single_A.glb",
+      "kind": "model",
+      "title": "Single bed (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/bed_single_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3009,
+      "source_sha256": "7b2852bb66bf82cad3e0d03a499b1480879790fa66b645347e3e73761c4fe3f5",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/bed_single_A.bin",
+          "bytes": 22044,
+          "sha256": "fc7631db4540d31cbe76dac3c672bc8836ee302796d14bba428bda84b9237f5b"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 38996,
+      "sha256": "760730b1bb1effe194cff9a845cb34a808abd7bdb2e5f4be0190d8f9e02ee263",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/bed_single_A.glb",
+      "size_m": [
+        1.6,
+        1.0,
+        3.0
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/shelf_B_large_decorated.glb",
+      "kind": "model",
+      "title": "Bookshelf with books (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/shelf_B_large_decorated.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3069,
+      "source_sha256": "fc613ad31e07529ad1ec9044a8e7e900821c8636efbd714a3238292326a49fad",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/shelf_B_large_decorated.bin",
+          "bytes": 25772,
+          "sha256": "80b560eac9dd1d2750149f96f4845ead4c734f446088975a5c0a1c259dd50611"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 42772,
+      "sha256": "031550faeef8bd7809b7294d5dfa53ff51acd9bfd3f2e8c1dc774169442c8da4",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/shelf_B_large_decorated.glb",
+      "size_m": [
+        2.0,
+        0.818,
+        0.5
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/cabinet_medium.glb",
+      "kind": "model",
+      "title": "Cabinet (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/cabinet_medium.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3000,
+      "source_sha256": "139419c479c6f8b38ac24e12ce85bf81a199e05067a544db879f7e403446c9dc",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/cabinet_medium.bin",
+          "bytes": 23304,
+          "sha256": "3fc4bff757a36226ecb9504dd6e9d031a5a6c957cb9cc2bb636f12ab49e877e6"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 40244,
+      "sha256": "7f1ed583219592c753ef4903a1f103afcb42e7ed5d900dd1ae56dc5343c340b5",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/cabinet_medium.glb",
+      "size_m": [
+        2.0,
+        1.0,
+        1.002
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/lamp_standing.glb",
+      "kind": "model",
+      "title": "Floor lamp (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/lamp_standing.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3034,
+      "source_sha256": "ff42a083e688c94948493c441d4db51c7e0736336525b3eed4f4da75825b88b7",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/lamp_standing.bin",
+          "bytes": 11648,
+          "sha256": "ee58a9e2776406071c8ac60714f1b4dd7ad83a11848ee24aec77b297c9d535d9"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 28624,
+      "sha256": "88335223afc7ff04b5a24a6a668a0a32910961769030127f86fd8fcf39c94fca",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/lamp_standing.glb",
+      "size_m": [
+        1.0,
+        2.52,
+        1.0
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/rug_rectangle_A.glb",
+      "kind": "model",
+      "title": "Rug (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/rug_rectangle_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 2971,
+      "source_sha256": "892417306a01eac711c6af97b148fc152d375940ec3660964b36e10ea2a8cfda",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/rug_rectangle_A.bin",
+          "bytes": 1800,
+          "sha256": "10eb71fc2b20b056b6186526d451ee0a560c425495402d7818f4413795aba506"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 18712,
+      "sha256": "42a02faef82d1e7ff816b914a51d70c76580a80d01a718b16c51eddfb60232b4",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/rug_rectangle_A.glb",
+      "size_m": [
+        3.0,
+        0.1,
+        2.0
+      ]
+    },
+    {
+      "name": "models/kaykit-furniture-bits/cactus_medium_A.glb",
+      "kind": "model",
+      "title": "Potted cactus (KayKit Furniture Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/cactus_medium_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/tree/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf",
+      "source_bytes": 3072,
+      "source_sha256": "902c48a87bf8e48a2d72055485eaaeae3aefd91224e5af914aeb42fca99759a8",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/cactus_medium_A.bin",
+          "bytes": 17536,
+          "sha256": "be9378a1328b82751ac651de9387d7b20db4ffbb5e1c087b0e634a00ebf7cc0f"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/addons/kaykit_furniture_bits/Assets/gltf/furniturebits_texture.png",
+          "bytes": 15605,
+          "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 34548,
+      "sha256": "f1a337b605f4530135ec8c7851bde9d02ac135f670f6df79b267e6bf01a17c5d",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-furniture-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-furniture-bits/cactus_medium_A.glb",
+      "size_m": [
+        0.88,
+        0.827,
+        0.837
+      ]
+    },
+    {
+      "name": "models/kaykit-city-builder-bits/car_sedan.glb",
+      "kind": "model",
+      "title": "Car, sedan (KayKit City Builder Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/car_sedan.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/tree/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf",
+      "source_bytes": 10928,
+      "source_sha256": "96c9d38e682bc2c77470af09d1a7450208559ca652bf2cf6fd2bc20b8646ef59",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/car_sedan.bin",
+          "bytes": 55332,
+          "sha256": "1d69e7f098a5456a8c6891c4fd718ad1c71397045c8931817550a8801f00338d"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/citybits_texture.png",
+          "bytes": 19885,
+          "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 80008,
+      "sha256": "9f6bfc97ed7d416beb4ede60fbb0a553e0037055193a6b134a10135e51d37e27",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-city-builder-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-city-builder-bits/car_sedan.glb",
+      "size_m": [
+        0.419,
+        0.369,
+        0.938
+      ]
+    },
+    {
+      "name": "models/kaykit-city-builder-bits/car_taxi.glb",
+      "kind": "model",
+      "title": "Car, taxi (KayKit City Builder Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/car_taxi.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/tree/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf",
+      "source_bytes": 10924,
+      "source_sha256": "781b3265473dab6f7e054f06c23abeba9b811516b19b61a7a88b0aa8d33e1323",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/car_taxi.bin",
+          "bytes": 58704,
+          "sha256": "28abb85c4eb0d38be9b4b0beebe0a55038565b1f9545fea65f59cb56672c1d11"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/citybits_texture.png",
+          "bytes": 19885,
+          "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 83376,
+      "sha256": "4de01d2ac160f73b65fec9c8e670805b7f28d6624c74a293d9c210ae201fd67b",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-city-builder-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-city-builder-bits/car_taxi.glb",
+      "size_m": [
+        0.419,
+        0.434,
+        0.938
+      ]
+    },
+    {
+      "name": "models/kaykit-city-builder-bits/building_A.glb",
+      "kind": "model",
+      "title": "Building block, low (KayKit City Builder Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/building_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/tree/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf",
+      "source_bytes": 2980,
+      "source_sha256": "d9d21afb847de1c67a643cc34738f0b71d71f6a8926e8fa7f248bb6a434a22ba",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/building_A.bin",
+          "bytes": 49512,
+          "sha256": "29feccd24aa7b996e7a5dbeca2e5c724bfbeaa7eebad02e6fb012a92eebb1a33"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/citybits_texture.png",
+          "bytes": 19885,
+          "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 70720,
+      "sha256": "364ebc7676adbbded8fcb9382a4245c92dce8f2e248a27db64ef2b82c30bc8d6",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-city-builder-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-city-builder-bits/building_A.glb",
+      "size_m": [
+        2.0,
+        1.65,
+        2.0
+      ]
+    },
+    {
+      "name": "models/kaykit-city-builder-bits/building_E.glb",
+      "kind": "model",
+      "title": "Building block, tall (KayKit City Builder Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/building_E.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/tree/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf",
+      "source_bytes": 3014,
+      "source_sha256": "42905f3038030e27126da1454aaf1e1bff1ad66de34d9c94a9599c709ae5e97d",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/building_E.bin",
+          "bytes": 84840,
+          "sha256": "1280f8b64d68e5602472c08a76489a5b7fe7415795642b1e4fcc15bc003061e7"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/citybits_texture.png",
+          "bytes": 19885,
+          "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 106084,
+      "sha256": "7505c56239acb7c462dc000f077f6c64251b361c393d05c1bbc041595ac6d5bd",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-city-builder-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-city-builder-bits/building_E.glb",
+      "size_m": [
+        2.007,
+        2.35,
+        2.0
+      ]
+    },
+    {
+      "name": "models/kaykit-city-builder-bits/streetlight.glb",
+      "kind": "model",
+      "title": "Street light (KayKit City Builder Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/streetlight.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/tree/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf",
+      "source_bytes": 3067,
+      "source_sha256": "4399e9023844319e0f74311779a2c0ebecacec16f5dfd8123b6141a3af903c6a",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/streetlight.bin",
+          "bytes": 7136,
+          "sha256": "2e95833194e4cccbf00a413187cc54ede953c047f88b7cc7b1bef1a1d0aea9a1"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/citybits_texture.png",
+          "bytes": 19885,
+          "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 28432,
+      "sha256": "87f850564d711a100c479edbc23b2efe28f6614bdbbf8cb53c85f5a3b3772b7c",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-city-builder-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-city-builder-bits/streetlight.glb",
+      "size_m": [
+        0.269,
+        0.96,
+        0.069
+      ]
+    },
+    {
+      "name": "models/kaykit-city-builder-bits/trafficlight_A.glb",
+      "kind": "model",
+      "title": "Traffic light (KayKit City Builder Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/trafficlight_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/tree/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf",
+      "source_bytes": 3079,
+      "source_sha256": "4a22f6fc11fcafd61b2272e675a20437d3c69003ae63002980a903a215941b15",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/trafficlight_A.bin",
+          "bytes": 30664,
+          "sha256": "8d41a66bbf788f5fd78fce0841ca9741c39314e0d2ad701e5161bb09bd4e8c79"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/citybits_texture.png",
+          "bytes": 19885,
+          "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 51968,
+      "sha256": "207b810394ce959838d001be240d1b5f840e9efc3f7e8fe55edc07cdc434e269",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-city-builder-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-city-builder-bits/trafficlight_A.glb",
+      "size_m": [
+        0.174,
+        0.729,
+        0.151
+      ]
+    },
+    {
+      "name": "models/kaykit-city-builder-bits/bench.glb",
+      "kind": "model",
+      "title": "Bench (KayKit City Builder Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/bench.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/tree/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf",
+      "source_bytes": 3024,
+      "source_sha256": "f3b731470c30ed21d7e03f15d28f1937b3e4881efcca57a48e4c82ae582e51e1",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/bench.bin",
+          "bytes": 2824,
+          "sha256": "53ac9734110353b244bc409b32e1d4a41d94a86f3aa26884c40a6692dab0f81e"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/citybits_texture.png",
+          "bytes": 19885,
+          "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 24084,
+      "sha256": "9d5e8cda6570d4f62b79b2e667e1cdbd44983e55b10e03002ba6f7c6b9f42ad6",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-city-builder-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-city-builder-bits/bench.glb",
+      "size_m": [
+        0.4,
+        0.1,
+        0.15
+      ]
+    },
+    {
+      "name": "models/kaykit-city-builder-bits/road_straight.glb",
+      "kind": "model",
+      "title": "Road tile, straight (KayKit City Builder Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/road_straight.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/tree/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf",
+      "source_bytes": 2974,
+      "source_sha256": "35c74b311a04e5682dfc7fc823867aa53de1cc19b86fa801730496ee69b52e68",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/road_straight.bin",
+          "bytes": 3676,
+          "sha256": "6509b3509565e250de74a19728b9dd1e1351d40c8a50f4d18a1c6b3edb0bd068"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/addons/kaykit_city_builder_bits/Assets/gltf/citybits_texture.png",
+          "bytes": 19885,
+          "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 24876,
+      "sha256": "1deb113375de9adf980bda69e7c946ad1811ff4f694d6e0069be5e29b2463835",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-city-builder-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-city-builder-bits/road_straight.glb",
+      "size_m": [
+        2.0,
+        0.1,
+        2.0
+      ]
+    },
+    {
+      "name": "models/kaykit-medieval-hexagon/tree_single_A.glb",
+      "kind": "model",
+      "title": "Tree (KayKit Medieval Hexagon Pack)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/tree_single_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/tree/84fa4e91af6a88989be7c99e0891cede11f2ca38/addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature",
+      "source_bytes": 3053,
+      "source_sha256": "ac913af6eaed6f15d26a2b75a877aa8dd10de90f26298f3f953abad86a4b4606",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/tree_single_A.bin",
+          "bytes": 3340,
+          "sha256": "437deac68f35338bb309b01e4d346dd4be37557d7a2f033d04765f63e1b88825"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/hexagons_medieval.png",
+          "bytes": 15783,
+          "sha256": "5301a06866ba3be68dcc14cc429bd6d0f69004b72884283715d7e233f2e9782e"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 20516,
+      "sha256": "8453f1de1ea6a8534e369cd614d71321f7bbf7db5ae66425094a51eb6191a19a",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-medieval-hexagon.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-medieval-hexagon/tree_single_A.glb",
+      "size_m": [
+        0.574,
+        1.196,
+        0.547
+      ]
+    },
+    {
+      "name": "models/kaykit-medieval-hexagon/tree_single_B.glb",
+      "kind": "model",
+      "title": "Tree, second shape (KayKit Medieval Hexagon Pack)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/tree_single_B.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/tree/84fa4e91af6a88989be7c99e0891cede11f2ca38/addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature",
+      "source_bytes": 3056,
+      "source_sha256": "1c038591301947c485937e9fdbab182c813ef32df48c02fad3daeb2f1f0421e0",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/tree_single_B.bin",
+          "bytes": 7368,
+          "sha256": "c6a7423ce62f61216f7d8c77e1bd1d8665cbbee59718e59e0e42485f9acfca36"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/hexagons_medieval.png",
+          "bytes": 15783,
+          "sha256": "5301a06866ba3be68dcc14cc429bd6d0f69004b72884283715d7e233f2e9782e"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 24544,
+      "sha256": "4c1a047cce128c2e25829eab9225f4d205f18e826678c121b7a2878b6cbce25c",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-medieval-hexagon.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-medieval-hexagon/tree_single_B.glb",
+      "size_m": [
+        0.685,
+        1.213,
+        0.72
+      ]
+    },
+    {
+      "name": "models/kaykit-restaurant-bits/crate.glb",
+      "kind": "model",
+      "title": "Wooden crate (KayKit Restaurant Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/crate.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/tree/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf",
+      "source_bytes": 3017,
+      "source_sha256": "f745014f6239147f2528ac24ef988a5833d048bd3aede81085f4c4fc879a8e16",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/crate.bin",
+          "bytes": 8984,
+          "sha256": "252687039209b62a3283319d2836d0e0d6745dd638ea53e2315df981c75a6c07"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/restaurantbits_texture.png",
+          "bytes": 21070,
+          "sha256": "1bfff8f880c5e5e1b793bc46fa1f91149b7f70766174a817b3d5962495c5e40f"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 31412,
+      "sha256": "b27e1a93b94f169456c08bc3aeadb604af80c82bcbbca3fbd37d35d1e933a359",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-restaurant-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-restaurant-bits/crate.glb",
+      "size_m": [
+        2.0,
+        0.8,
+        2.0
+      ]
+    },
+    {
+      "name": "models/kaykit-restaurant-bits/fridge_A.glb",
+      "kind": "model",
+      "title": "Fridge (KayKit Restaurant Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/fridge_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/tree/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf",
+      "source_bytes": 7062,
+      "source_sha256": "a1835597180f9636dd23669900c1f07fd38813fc5a50685e1d4a7ac1b988ae62",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/fridge_A.bin",
+          "bytes": 26980,
+          "sha256": "58448d94b0c4799586344b2802fdb2c83dbdd80a350778621b0da096c7c77459"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/restaurantbits_texture.png",
+          "bytes": 21070,
+          "sha256": "1bfff8f880c5e5e1b793bc46fa1f91149b7f70766174a817b3d5962495c5e40f"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 51040,
+      "sha256": "94416443562ac74d6e96796af1fa7ac0b2ad513c98ec0fc12636e96c69b8d4f1",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-restaurant-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-restaurant-bits/fridge_A.glb",
+      "size_m": [
+        2.0,
+        2.5,
+        2.24
+      ]
+    },
+    {
+      "name": "models/kaykit-restaurant-bits/kitchencounter_straight_A.glb",
+      "kind": "model",
+      "title": "Kitchen counter (KayKit Restaurant Bits)",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/kitchencounter_straight_A.gltf",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/tree/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf",
+      "source_bytes": 2989,
+      "source_sha256": "500afffa4c87a579a046b67f10c8b2b7907a3dd0983544643c581b95153d6008",
+      "parts": [
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/kitchencounter_straight_A.bin",
+          "bytes": 8400,
+          "sha256": "78e3e82538faf0f03d0799b7980f006f1fe7a45ab7c64ae401d66dee576ebb19"
+        },
+        {
+          "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/addons/kaykit_restaurant_bits/Assets/gltf/restaurantbits_texture.png",
+          "bytes": 21070,
+          "sha256": "1bfff8f880c5e5e1b793bc46fa1f91149b7f70766174a817b3d5962495c5e40f"
+        }
+      ],
+      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "bytes": 30780,
+      "sha256": "56c0b768eb2e2bd3cdabd0d518260cb8e61b23d4c3270837c1c2ff67d22ccfc0",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/LICENSE.txt",
+        "quote": "License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "license_file": "LICENSES/kaykit-restaurant-bits.txt",
+      "credit": "Kay Lousberg (KayKit, www.kaylousberg.com)",
+      "lands_at": "/app/assets/models/kaykit-restaurant-bits/kitchencounter_straight_A.glb",
+      "size_m": [
+        2.0,
+        1.0,
+        2.042
+      ]
+    },
+    {
+      "name": "models/robot-expressive/RobotExpressive.glb",
+      "kind": "model",
+      "title": "RobotExpressive: a rigged robot with 14 animations and 3 face expressions",
+      "source": "https://raw.githubusercontent.com/mrdoob/three.js/4ac024e9b51e1b2f15612164178876ee84c79f74/examples/models/gltf/RobotExpressive/RobotExpressive.glb",
+      "source_page": "https://github.com/mrdoob/three.js/tree/4ac024e9b51e1b2f15612164178876ee84c79f74/examples/models/gltf/RobotExpressive",
+      "bytes": 463988,
+      "sha256": "047f5e5fb3bb6d378bd1df16ca6137f2a596c99b3a1b5690b4020c05aaf6f319",
+      "license": "CC0-1.0",
+      "license_evidence": {
+        "url": "https://github.com/mrdoob/three.js/blob/4ac024e9b51e1b2f15612164178876ee84c79f74/examples/models/gltf/RobotExpressive/README.md",
+        "quote": "Model by [Tomás Laulhé](https://www.patreon.com/quaternius). Before using this model on a project, consider supporting the creator's Patreon. CC0 1.0."
+      },
+      "license_file": "LICENSES/robot-expressive.txt",
+      "credit": "Tomás Laulhé (Quaternius); morph targets and glTF conversion by Don McCurdy",
+      "note": "The README beside the model states CC0 1.0 for it. Its list of Don McCurdy's changes names no other license, and he wrote that README in the same commit as the model.",
+      "lands_at": "/app/assets/models/robot-expressive/RobotExpressive.glb",
+      "size_m": [
+        3.099,
+        4.461,
+        2.685
+      ]
+    },
+    {
+      "name": "modnet.onnx",
+      "kind": "ml-model",
+      "title": "MODNet portrait matting, the fp32 ONNX export: cut_out's model (edit_video)",
+      "source": "https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
+      "source_page": "https://huggingface.co/Xenova/modnet",
+      "bytes": 25888640,
+      "sha256": "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9",
+      "license": "Apache-2.0",
+      "license_evidence": {
+        "url": "https://github.com/ZHKKKe/MODNet/blob/28165a451e4610c9d77cfdf925a94610bb2810fb/README.md#license",
+        "quote": "The code, models, and demos in this repository (excluding GIF files under the folder `doc/gif`) are released under the Apache License 2.0 license."
+      },
+      "license_file": "modnet.LICENSE.txt",
+      "credit": "Zhanghan Ke et al. (MODNet, https://github.com/ZHKKKe/MODNet); ONNX export by Xenova",
+      "lands_at": "/app/models/modnet.onnx"
+    }
+  ],
+  "licenses": [
+    {
+      "name": "LICENSES/CC0-1.0.txt",
+      "kind": "license",
+      "title": "The CC0 1.0 Universal legal code, which every CC0 source here names",
+      "source": "https://raw.githubusercontent.com/creativecommons/cc-legal-tools-data/b40ad648826d12d38207b111d66a708bfa6c5ce4/docs/publicdomain/zero/1.0/legalcode.txt",
+      "source_page": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+      "bytes": 7048,
+      "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+      "lands_at": "/app/assets/LICENSES/CC0-1.0.txt"
+    },
+    {
+      "name": "LICENSES/polyhaven.txt",
+      "kind": "license",
+      "title": "Poly Haven's license statement for the HDRIs (it ships no license file)",
+      "text": "The HDRIs of this archive (hdri/<id>.hdr) come from Poly Haven (https://polyhaven.com).\nEach one's page is https://polyhaven.com/a/<id>; index.json names its file,\nits source URL and its authors.\n\nPoly Haven's license page (https://polyhaven.com/license) says:\n\n  \"Our assets are all licensed as CC0, which is effectively Public Domain\n  even in jurisdictions that do not support the Public Domain.\"\n\n  \"You can redistribute them, share them around, include them when sharing\n  your own work, or even in a product you sell.\"\n\nThe CC0 1.0 Universal legal code is in CC0-1.0.txt beside this file.\n",
+      "bytes": 595,
+      "sha256": "55a4f38a6b78e63c852b910de29957c0a3dd830973b8ae9ffe3f7f7305774554",
+      "lands_at": "/app/assets/LICENSES/polyhaven.txt"
+    },
+    {
+      "name": "LICENSES/kaykit-prototype-bits.txt",
+      "kind": "license",
+      "title": "KayKit Prototype Bits: the pack's LICENSE.txt",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/blob/bb159596f4f5106b663741d002c8eb45c80c0f41/LICENSE.txt",
+      "bytes": 827,
+      "sha256": "1706d3369ecd7676320c03c25a898cc29fd1bb83bd3136646c45e6f400058887",
+      "lands_at": "/app/assets/LICENSES/kaykit-prototype-bits.txt"
+    },
+    {
+      "name": "LICENSES/kaykit-furniture-bits.txt",
+      "kind": "license",
+      "title": "KayKit Furniture Bits: the pack's LICENSE.txt",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/blob/96d5930a8dbdb363409bbc2d3341718b00e17c9c/LICENSE.txt",
+      "bytes": 827,
+      "sha256": "cd675f2adc31eb5fedaedc1072d8ddc27b917f523682f0561837c03dc56393cb",
+      "lands_at": "/app/assets/LICENSES/kaykit-furniture-bits.txt"
+    },
+    {
+      "name": "LICENSES/kaykit-city-builder-bits.txt",
+      "kind": "license",
+      "title": "KayKit City Builder Bits: the pack's LICENSE.txt",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0/blob/63976910ca04d16f0fc531b9c614244be8128713/LICENSE.txt",
+      "bytes": 828,
+      "sha256": "b076d86beec660e1550e00796ca24a8b70d7b2187d79954b2e29722b666dce93",
+      "lands_at": "/app/assets/LICENSES/kaykit-city-builder-bits.txt"
+    },
+    {
+      "name": "LICENSES/kaykit-medieval-hexagon.txt",
+      "kind": "license",
+      "title": "KayKit Medieval Hexagon Pack: the pack's LICENSE.txt",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/84fa4e91af6a88989be7c99e0891cede11f2ca38/LICENSE.txt",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/blob/84fa4e91af6a88989be7c99e0891cede11f2ca38/LICENSE.txt",
+      "bytes": 1027,
+      "sha256": "881e50d3629fba90629bedc65e9e6f47cfab3609598c296dcb7f70ea83174360",
+      "lands_at": "/app/assets/LICENSES/kaykit-medieval-hexagon.txt"
+    },
+    {
+      "name": "LICENSES/kaykit-restaurant-bits.txt",
+      "kind": "license",
+      "title": "KayKit Restaurant Bits: the pack's LICENSE.txt",
+      "source": "https://raw.githubusercontent.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/153c8a7535b48237854cb54ff6890679f8c574d1/LICENSE.txt",
+      "source_page": "https://github.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0/blob/153c8a7535b48237854cb54ff6890679f8c574d1/LICENSE.txt",
+      "bytes": 862,
+      "sha256": "4da4ad3a3face68a71c11c8adc8e93017fdeb8fd67fcb0ca8286bd9c3dbbf674",
+      "lands_at": "/app/assets/LICENSES/kaykit-restaurant-bits.txt"
+    },
+    {
+      "name": "LICENSES/robot-expressive.txt",
+      "kind": "license",
+      "title": "RobotExpressive: the README.md beside the model in three.js, which states its license",
+      "source": "https://raw.githubusercontent.com/mrdoob/three.js/4ac024e9b51e1b2f15612164178876ee84c79f74/examples/models/gltf/RobotExpressive/README.md",
+      "source_page": "https://github.com/mrdoob/three.js/blob/4ac024e9b51e1b2f15612164178876ee84c79f74/examples/models/gltf/RobotExpressive/README.md",
+      "bytes": 364,
+      "sha256": "14687ac4a51d5e013b0fbc5486dabc743f76c1e37b7ca872af74cfb93115b4b2",
+      "lands_at": "/app/assets/LICENSES/robot-expressive.txt"
+    },
+    {
+      "name": "modnet.LICENSE.txt",
+      "kind": "license",
+      "title": "MODNet: the Apache License 2.0 of its repository, kept beside the model",
+      "source": "https://raw.githubusercontent.com/ZHKKKe/MODNet/5f673d5a346afcc666bcc53057e1ee30484ab8c5/LICENSE",
+      "source_page": "https://github.com/ZHKKKe/MODNet/blob/5f673d5a346afcc666bcc53057e1ee30484ab8c5/LICENSE",
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "lands_at": "/app/models/modnet.LICENSE.txt"
+    }
+  ]
+}
