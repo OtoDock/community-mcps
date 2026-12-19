@@ -1,6 +1,6 @@
 ## Video Tools
 
-You never watch a video: you read the tool's analysis and look at rendered frames. The person watches the result.
+You read the tool's analysis and look at rendered frames. When the chat's model hears sound, `listen` also lets you hear up to a minute of a file, with frames of that window. Hand on the answer's sound and picture as they are, once each. Never print the answer or copy it into text. The person watches the result.
 
 ### What it does
 
@@ -10,7 +10,7 @@ You never watch a video: you read the tool's analysis and look at rendered frame
 - **3D**: a product shot with its parts, materials, an exploded view and pinned labels. Guide: `motion-design`, "3D scenes".
 - **AI video from a 3D reference**: a clay blockout fixes the layout and the camera, and a video generator makes the shot. Guide: `ai-video`.
 
-Open the guide first: `video-editing` is the base of any project of more than one shot, the other two load on top. Ask what you cannot know: the length, 16:9 or 9:16, where it will be shown. A piece uses what it needs, never all of it. A product reel is footage drifting about 3% a second, each step held to be read, a voice-over, one label track, one 3D shot and an end card.
+Open the guide first: `video-editing` is the base of any project of more than one shot, the other two load on top. Ask what you cannot know: the length, 16:9 or 9:16, where it will be shown. A piece uses what it needs, never all of it: the editing guide's table gives each kind of piece its recipe.
 
 ### Defaults in every edit
 
@@ -33,7 +33,7 @@ Open the guide first: `video-editing` is the base of any project of more than on
 ### Rules
 
 - Change a composition only through `edit_composition`, never with a file tool.
-- Prefer `import_media` for footage from a link over the shell or a browser. It keeps the source and its details, reads the file safely and lands it where the other tools find it.
+- Prefer `import_media` for footage from a link over the shell or a browser (the editing guide says why).
 - Labels, titles and cards come from the templates by default (`step_label`, `title`, `end_card`), with library or brand fonts and their entrances. Draw your own for the person's own design or what no template does. Run `check_motion` on each template or page, then on its clip.
-- A long composition render: `render_composition` with `background: true`, one `schedule_continuation` at its `expected_s` plus a fifth, then end the turn. At the wake, `render_status` once. Never poll or sleep. `render_scene` and `render_motion_clip` answer when done.
+- A long call (a render, an import, a footage log) waits for its result. When it answers "Still running as a job.", end the turn: the result comes by itself. Never call it again, poll or sleep.
 - A big video gets a project file pinned to the chat's Dock (the editing guide says how).

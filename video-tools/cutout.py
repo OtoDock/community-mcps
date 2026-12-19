@@ -445,7 +445,6 @@ async def op_cut_out(src: str, base, op: dict):
     from shared import (
         OP_TYPE_KEYS,
         _notify_file_written,
-        _resolve_path,
         _to_agents_relative,
         in_thread_until_cancelled,
         place_file,
@@ -500,7 +499,8 @@ async def op_cut_out(src: str, base, op: dict):
         if colour.keep:
             raise ValueError("the cut-out with alpha is 8-bit video, and this source is HDR or BT.2020. "
                              "Leave alpha out and use the matte as a mask in a composition")
-        alpha_out = await _resolve_path(alpha_arg, writing=True)
+        # edit_video resolved it before its first op (``quickops._with_files``).
+        alpha_out = alpha_arg
         chain = [*colour.cv2_return, colour.convert, "format=yuva420p", colour.pin]
         alpha = {"out": str(base) + ".alpha.webm", "audio": audio_stream(info) is not None,
                  "vf": ",".join(f for f in chain if f)}

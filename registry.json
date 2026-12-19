@@ -1,6 +1,6 @@
 {
   "registry_version": "1",
-  "updated_at": "2026-12-19T18:13:41Z",
+  "updated_at": "2026-12-19T19:54:48Z",
   "platform_min_version": "1.0.0",
   "mcps": [
     {
@@ -440,13 +440,13 @@
       "label": "Video Tools",
       "description": "Agent-driven video editing, rendered with FFmpeg: composition timelines, transitions, captions, color grading, music sync, motion graphics, charts, and 3D scenes",
       "category": "community",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "runtime": "docker",
       "source": "docker:video-tools-mcp (ffmpeg + libass)",
-      "image": "ghcr.io/otodock/video-tools:0.7.0",
+      "image": "ghcr.io/otodock/video-tools:0.8.0",
       "url_host": "",
       "version_constraint": "",
-      "manifest_hash": "d1776a50d3198ffa",
+      "manifest_hash": "4094b1737f38d6dd",
       "manifest_url": "./video-tools/manifest.json",
       "readme_url": "./video-tools/README.md",
       "icon_url": "./video-tools/icon.png",
@@ -460,20 +460,20 @@
       "license": "Apache-2.0",
       "requires_credentials": false,
       "requires_system_packages": [],
-      "platform_min_version": "1.7.0",
+      "platform_min_version": "2.1.0",
       "trust": "first-party",
       "assignment_mode": "auto",
-      "size_bytes": 4934513,
+      "size_bytes": 5058673,
       "deprecated": false,
       "patched": false,
       "patch_note": null,
-      "files_sha256": "2d47a828f2922f5d85f9725a45dc657dd2f6e63015b9f01dfe664d1dd6ec3fbc"
+      "files_sha256": "8ddd20e044782b874ea677fb59f8d8905a08b3798b9cea90cdd2091018c7cb4e"
     }
   ],
   "catalog": "mcps",
-  "sequence": 6,
+  "sequence": 7,
   "signature": {
     "key_id": "a1a010f0d9aa64fe",
-    "ed25519": "_n1jESscJwEDzdG1QuhJr715sSJNPByeaNUcw5VKLpu36QTMDTD8l6zd_EYOao4WVWZBUp7fq_14vjW5I8ujCA"
+    "ed25519": "QIDs4B8pTB-x_OmK-XHvXTMvWHUqbkYbrk3VTYgEqkUlAlaRpELBlspZgqRqnB2-PnStn16h8Agem2VbanP6Dw"
   }
 }

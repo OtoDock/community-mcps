@@ -18,6 +18,7 @@ This MCP compiles it to an FFmpeg filtergraph and renders web-safe MP4.
 | `analyze_video` | Shot detection and a labeled contact sheet, cached in a file beside the source |
 | `analyze_audio` | BPM and beat grid, energy, silences, LUFS and a waveform image |
 | `sample_frames` | Frames from a source file at timestamps, as one grid image |
+| `listen` | Lets the chat's model hear up to a minute of a file, with frames, when it takes in sound |
 | `track_object` | Follows a boxed subject through a shot and gives keyframes an overlay can follow |
 | `align_audio` | Offset between two recordings of one event, with the placement checked |
 | `create_composition` | Starts a composition file, empty, from a full timeline or from a JSON file |
@@ -47,6 +48,12 @@ loudness measured on the encoded file. When the encoded audio passes the
 true-peak ceiling, the final turns it down once and says so. A render
 writes beside its output under a hidden name. It takes the output's name
 only when it succeeded.
+
+**Long calls.** A render, an edit, a motion clip, a 3D scene, an import or
+a footage log waits for its result in one call. After 150 seconds such a
+call goes on as a job, and the chat is free again. The result comes to the
+chat by itself, and its files take their names then. Stopping the job stops
+the work, and no file of it is left.
 
 **Background renders.** With `background=true` the call checks the
 composition and starts the render. It answers at once with the time the

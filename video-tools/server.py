@@ -19,19 +19,22 @@ A tool is a schema in TOOLS and a line in HANDLERS.
 """
 
 import importlib
+import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import uvicorn
 from mcp.server import Server
 from mcp.server.sse import SseServerTransport
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.types import TextContent, Tool
+from mcp.types import CallToolResult, TextContent, Tool
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 import edit
 import fonts as fonts_mod
+import shared
 from shared import MCP_PORT, begin_call, fix_write_root, logger, set_request_context
 
 _CLIP_SCHEMA_DOC = (
@@ -272,6 +275,34 @@ TOOLS = [
         },
     ),
     Tool(
+        name="listen",
+        description=(
+            "Hear a window of a sound file or of a video's sound, up to 60 s a call. The window "
+            "goes to this chat's model as sound (MP3, mono) only when OtoDock says the model "
+            "hears it, and the answer says how much sound the chat has left. Otherwise nothing "
+            "is sent and the answer says why: a transcription tool, when this chat has one, "
+            "gives the words, and analyze_audio the levels and pauses. The sound goes again with every later request "
+            "until the chat is compacted: listen to the part you need, from the transcript or "
+            "analyze_audio first. frames adds that many frames of the same window from a video, "
+            "as one picture, on every model. Hand on the answer's sound and picture as they are, "
+            "once each. Never print the answer or copy it into text."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "A sound file, or a video with sound"},
+                "start": {"type": "number", "minimum": 0, "default": 0,
+                          "description": "Window start, seconds in the file"},
+                "end": {"type": "number", "minimum": 0,
+                        "description": "Window end, seconds in the file, at most 60 s after start "
+                                       "(default: 60 s after start, or the sound's end)"},
+                "frames": {"type": "integer", "minimum": 0, "maximum": 8, "default": 0,
+                           "description": "Frames of the same window from a video, in one picture"},
+            },
+            "required": ["path"],
+        },
+    ),
+    Tool(
         name="track_object",
         description=(
             "Follow a subject through a video span and return its SMOOTHED "
@@ -475,6 +506,7 @@ TOOLS = [
     ),
     Tool(
         name="render_composition",
+        title="video render",
         description=(
             "Render a composition to MP4 (H.264/AAC, faststart — web-safe, "
             "plays inline via display_video with no re-transcode).\n"
@@ -497,7 +529,9 @@ TOOLS = [
             "render and answers at once with a job_id, expected_s (its expected "
             "seconds: look again once, after that long) and report_file: ask "
             "render_status(job_id) how far it is and for its report, "
-            "cancel_render(job_id) to stop it. A render writes beside its "
+            "cancel_render(job_id) to stop it. Without background the call waits: "
+            "past 150 s it may answer 'Still running as a job.', and its result "
+            "comes back by itself. A render writes beside its "
             "output under a hidden name and takes the output's name only when "
             "it succeeded. A job's record lasts a week, through the tool's "
             "sleeps, restarts and updates.\n"
@@ -612,6 +646,7 @@ TOOLS = [
     ),
     Tool(
         name="render_motion_clip",
+        title="motion clip",
         description=(
             "Render agent-authored HTML/CSS (+JS) into a video clip, GIF, or "
             "animated WebP with a deterministic headless browser — the "
@@ -779,6 +814,7 @@ TOOLS = [
     ),
     Tool(
         name="edit_video",
+        title="video edit",
         description=(
             "One-shot edits on a single media file — no composition needed. "
             "Operations run in sequence (pipeline stops on first error):\n"
@@ -877,6 +913,7 @@ TOOLS = [
     ),
     Tool(
         name="import_media",
+        title="media import",
         description=(
             "Bring media from a link into the workspace. A direct link to a "
             "video, sound or picture file is downloaded by the tool itself: "
@@ -926,6 +963,7 @@ TOOLS = [
     ),
     Tool(
         name="log_footage",
+        title="footage log",
         description=(
             "Read a whole folder of footage once and write it down: the "
             "first step of an edit from many clips. Per clip: length, "
@@ -1014,6 +1052,7 @@ TOOLS = [
     ),
     Tool(
         name="render_scene",
+        title="3D scene",
         description=(
             "Render a 3D scene, written as JSON in metres, to video. One mechanism, two styles. "
             "style 'reference' (default): a plain clay blockout a video generator follows for the camera and the "
@@ -1124,6 +1163,7 @@ HANDLERS = {
     "analyze_video": "analysis:handle_analyze_video",
     "analyze_audio": "analysis:handle_analyze_audio",
     "sample_frames": "analysis:handle_sample_frames",
+    "listen": "analysis:handle_listen",
     "align_audio": "analysis:handle_align_audio",
     "render_filmstrip": "analysis:handle_render_filmstrip",
     "create_composition": "project:handle_create_composition",
@@ -1155,21 +1195,68 @@ def tool_handler(name: str):
     return getattr(importlib.import_module(module), function)
 
 
+def job_tools() -> frozenset[str]:
+    """The tools whose waiting calls may go on as platform jobs: the
+    manifest's ``server.jobs``, which the image carries."""
+    try:
+        manifest = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))
+        return frozenset(manifest["server"].get("jobs") or ())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return frozenset()
+
+
+# Each of them has a ``title``: the platform names its job by it, on the
+# badge and in the chat's lines ("The job video render finished.").
+JOB_TOOLS = job_tools()
+#: The declaration's key in an answer's ``_meta``: the platform gives each
+#: declared file its name.
+OUTPUTS_KEY = "otodock/outputs"
+# A call that failed answers an error; an edit that stopped ends with its
+# stop line (``quickops.STOPPED``). A success may quote any words.
+_FAILED = "Error:"
+
+
+def _failed(name: str, content: list) -> bool:
+    text = next((c.text for c in content if isinstance(c, TextContent)), "")
+    if text.startswith(_FAILED):
+        return True
+    if name == "edit_video":
+        import quickops
+        return text.rstrip().rpartition("\n")[2] == quickops.STOPPED
+    return False
+
+
 @mcp_server.call_tool()
-async def call_tool(name: str, arguments: dict) -> list[TextContent]:
-    # A background job this call starts keeps the call's record.
-    begin_call()
+async def call_tool(name: str, arguments: dict) -> list[TextContent] | CallToolResult:
+    # A background job this call starts keeps the call's record. A waiting
+    # call of a job tool hands its files to the platform: every call of one
+    # but a background render (``background`` is a colour to a motion clip).
+    background = name == "render_composition" and bool((arguments or {}).get("background"))
+    handed = name in JOB_TOOLS and not background
+    begin_call(handed=handed)
     handler = tool_handler(name)
     if not handler:
         return [TextContent(type="text", text=f"Unknown tool: {name}")]
     try:
         result = await handler(arguments)
-        if isinstance(result, list):
-            return result
-        return [TextContent(type="text", text=result)]
+        content = result if isinstance(result, list) else [TextContent(type="text", text=result)]
     except Exception as exc:
         logger.exception(f"Tool {name} failed")
-        return [TextContent(type="text", text=f"Error: {exc}")]
+        content = [TextContent(type="text", text=f"Error: {exc}")]
+    except BaseException:
+        # A cancel: nobody reads an answer, so no hidden copy is left.
+        shared.discard_handed()
+        raise
+    if not handed:
+        return content
+    failed = _failed(name, content)
+    try:
+        files = shared.declared(failed=failed)
+    except BaseException:
+        shared.discard_handed()
+        raise
+    return CallToolResult(content=content, isError=failed,
+                          _meta={OUTPUTS_KEY: files} if files else None)
 
 
 # ===================================================================

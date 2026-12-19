@@ -105,8 +105,9 @@ def test_too_little_sound_is_no_answer():
     assert footage.speech_spans([]) == []
 
 
-def test_times_read_as_minutes():
-    assert footage._clock(0) == "0:00.0" and footage._clock(75.25) == "1:15.2" and footage._clock(3600) == "60:00.0"
+def test_times_read_as_minutes_and_hours():
+    assert footage.clock(0) == "0:00.0" and footage.clock(75.25) == "1:15.2"
+    assert footage.clock(59.96) == "1:00.0" and footage.clock(3600) == "1:00:00.0"
 
 
 def test_thumbnails_sit_in_each_shot_when_there_are_few():
@@ -126,7 +127,8 @@ def test_a_sidecar_entry_is_reused_only_for_the_same_file():
 
 
 def test_a_measure_ffmpeg_prints_as_infinity_is_none():
-    assert footage._finite("-inf") is None and footage._finite("-23.5") == -23.5 and footage._finite(None) is None
+    assert footage.finite("-inf") is None and footage.finite("-23.5") == -23.5 and footage.finite(None) is None
+    assert footage.finite(10 ** 400) is None
 
 
 # --- a folder of three clips -------------------------------------------------------

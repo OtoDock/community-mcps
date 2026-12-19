@@ -3,9 +3,9 @@ name: Upstream bumps
 # The pinned entries (a git ref, a vendor image tag, an image we build) move
 # only when the catalog is edited. Every Monday this lists what moved upstream
 # and opens one issue per bump with the commands to apply it; the maintainer
-# applies, gates and publishes it (dev/upstream-bumps.py). Nothing is committed
-# here. This file lives in the PREP repo and is synced to the public catalog
-# by dev/publish-catalog.sh; the repository guard keeps it from running there.
+# applies, gates and publishes it. Nothing is committed here. It runs in the
+# maintainers' own copy of the catalog only: the repository guard keeps it from
+# running in the public one or in a fork.
 
 on:
   schedule:

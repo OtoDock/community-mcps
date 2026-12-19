@@ -9,11 +9,14 @@ import asyncio
 import base64
 import contextlib
 import contextvars
+import dataclasses
 import errno
 import json
 import logging
+import math
 import os
 import re
+import stat
 import tempfile
 import threading
 import time
@@ -82,9 +85,171 @@ _checked_var: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "video_tools_checked", default=None)
 
 
-def begin_call() -> None:
-    """A fresh record of what this tool call opens (``_checked_var``)."""
+def begin_call(handed: bool = False) -> None:
+    """A fresh record of what this tool call opens (``_checked_var``), and
+    of what it hands the platform (``Handed``): with ``handed``, a call that
+    may go on as a job."""
     _checked_var.set({})
+    _handed_var.set(Handed() if handed else None)
+
+
+# A waiting call of a tool the manifest names under ``server.jobs`` may go
+# on as a platform job, past the session that made it. So it judges every
+# file it reads or writes before its work begins (``work_begins``) and asks
+# the platform nothing after that: a hook then answers None or refuses. Each
+# file it makes is declared in its fast half (``declare``), written under the
+# platform's temp name beside its place and kept there (``safe_open_write``),
+# and named in its answer (``declared``): the platform gives it its name and
+# tells the views, so the tool calls no file-written hook. A cancel or an
+# error removes the temps. A background render names its own files.
+DECLARED_MAX = 8
+ON_A_COMPUTER = ("'{name}' is a file on a computer, and a call that waits saves its files in the "
+                 "agent's own folders: pass a path in the workspace")
+TOO_MANY_FILES = (f"the call would make more than {DECLARED_MAX} files, and a call that waits hands "
+                  f"{DECLARED_MAX} at most to the platform")
+NOT_A_FILE_THERE = "'{name}' is a folder or a link: name a file"
+ASKED_LATE = "the tool asked for it after the call's work began"
+
+
+@dataclasses.dataclass
+class Handed:
+    """The files one waiting call hands the platform, by the place each
+    takes (its hidden copy's place once written, else None); those its answer
+    keeps when it fails (a render's report); the answers the fast half got
+    for the files the work reads or writes beside a source; and whether the
+    work began. Once the answer is made or the call cancelled the book is
+    ``closed``: a write that ends later, in a thread the cancel could not
+    stop, removes its own copy (``lock`` orders the two)."""
+    files: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    kept_on_error: set[str] = dataclasses.field(default_factory=set)
+    beside: dict[tuple[str, bool], str | None] = dataclasses.field(default_factory=dict)
+    working: bool = False
+    closed: bool = False
+    lock: threading.Lock = dataclasses.field(default_factory=threading.Lock)
+
+
+_handed_var: contextvars.ContextVar[Handed | None] = contextvars.ContextVar(
+    "video_tools_handed", default=None)
+
+
+def _key(path: str | os.PathLike[str]) -> str:
+    return os.path.normpath(os.fspath(path))
+
+
+def handing() -> bool:
+    """Whether this call hands its files to the platform."""
+    return _handed_var.get() is not None
+
+
+def declare(path: str, *, kept_on_error: bool = False) -> None:
+    """A file the waiting call will make, named in its fast half: refused on
+    a computer (the platform saves in the agent's folders) and past
+    ``DECLARED_MAX``. Nothing for any other call."""
+    handed = _handed_var.get()
+    if handed is None:
+        return
+    key = _key(path)
+    name = os.path.basename(key)
+    if _on_a_computer(key) or not beneath_mount(key):
+        raise ValueError(ON_A_COMPUTER.format(name=name))
+    if key not in handed.files and len(handed.files) >= DECLARED_MAX:
+        raise ValueError(TOO_MANY_FILES)
+    if safe_kind(key).kind not in ("missing", "file"):
+        # The platform saves only over a file, after the work.
+        raise ValueError(NOT_A_FILE_THERE.format(name=name))
+    handed.files.setdefault(key, None)
+    if kept_on_error:
+        handed.kept_on_error.add(key)
+
+
+def redeclare(path: str, other: str) -> str:
+    """``other`` declared in the place of ``path``, before either is written:
+    a file whose kind its work found (an import's extension). The platform
+    judges the name when it gives it."""
+    handed = _handed_var.get()
+    if handed is not None:
+        key = _key(path)
+        with handed.lock:
+            handed.files = {(_key(other) if k == key else k): v for k, v in handed.files.items()}
+        if key in handed.kept_on_error:
+            handed.kept_on_error.discard(key)
+            handed.kept_on_error.add(_key(other))
+    return other
+
+
+def work_begins() -> None:
+    """The waiting call's fast half is over: from here it asks the platform
+    nothing (``_asks_closed``)."""
+    handed = _handed_var.get()
+    if handed is not None:
+        handed.working = True
+
+
+def _asks_closed() -> bool:
+    handed = _handed_var.get()
+    return handed is not None and handed.working
+
+
+def landed(path: str) -> str:
+    """Where a file the call wrote can be read now: its hidden copy, for a
+    file the call hands the platform, else its own name."""
+    handed = _handed_var.get()
+    staged = handed.files.get(_key(path)) if handed is not None else None
+    return staged or path
+
+
+def declared(*, failed: bool) -> list[dict]:
+    """The answer's declaration (``{path, staged}``, relative to the mount)
+    of each file the call wrote; with ``failed``, only those kept on an
+    error, the other temps removed. Empty for any other call."""
+    handed = _handed_var.get()
+    if handed is None:
+        return []
+    with handed.lock:
+        handed.closed = True
+        written = [(path, staged) for path, staged in handed.files.items() if staged is not None]
+    root = _write_root()
+    out = []
+    for path, staged in written:
+        if failed and path not in handed.kept_on_error:
+            _remove_hidden(staged)
+            continue
+        out.append({"path": safe_fs.rel_under(path, root), "staged": safe_fs.rel_under(staged, root)})
+    return out
+
+
+def discard_handed() -> None:
+    """Every hidden copy the call wrote goes: it was cancelled, or its
+    answer could not be made."""
+    handed = _handed_var.get()
+    if handed is None:
+        return
+    with handed.lock:
+        handed.closed = True
+        written = [staged for staged in handed.files.values() if staged is not None]
+        handed.files = dict.fromkeys(handed.files)
+    for staged in written:
+        _remove_hidden(staged)
+
+
+def _remove_hidden(staged: str) -> None:
+    with contextlib.suppress(OSError):
+        root, rel = _rel_beneath_root(staged)
+        safe_fs.unlink_beneath(root, rel, missing_ok=True)
+
+
+async def judge_beside(paths: list[str], *, writing: bool) -> None:
+    """The fast half's answers for the files the work reads (or writes)
+    beside a source: ``_read_beside`` and ``_write_beside`` give them back
+    later without asking. Nothing for a call that does not hand its files."""
+    handed = _handed_var.get()
+    if handed is None:
+        return
+    judge = _write_beside if writing else _read_beside
+    for path in paths:
+        key = (_key(path), writing)
+        if key not in handed.beside:
+            handed.beside[key] = await judge(path)
 
 
 def _hold_identity(path: str | os.PathLike[str], st: os.stat_result) -> None:
@@ -149,6 +314,9 @@ async def _resolve_via_proxy(path: str, writing: bool = False) -> tuple[str | No
     session_id, auth = _current_session()
     if not session_id or not PROXY_URL or not auth:
         return None, "", "video-tools is not session-bound (missing session_id/PROXY_URL/auth)"
+    if _asks_closed():
+        logger.error("a path was resolved after the call's work began: %s", path)
+        return None, "", ASKED_LATE
     try:
         async with httpx.AsyncClient(timeout=HOOK_TIMEOUT) as client:
             resp = await client.post(
@@ -316,6 +484,9 @@ async def _write_beside(container_path: str) -> str | None:
     own scratch folder)."""
     if _on_a_computer(container_path):
         return None
+    judged = _judged_beside(container_path, True)
+    if judged is not _NOT_JUDGED:
+        return judged
     try:
         return await _resolve_path(container_path, writing=True)
     except ValueError as exc:
@@ -330,11 +501,29 @@ async def _read_beside(container_path: str) -> str | None:
     is written beside it there)."""
     if _on_a_computer(container_path):
         return None
+    judged = _judged_beside(container_path, False)
+    if judged is not _NOT_JUDGED:
+        return judged
     try:
         return await _resolve_path(container_path)
     except ValueError as exc:
         logger.info("not read beside the source: %s", exc)
         return None
+
+
+_NOT_JUDGED = object()
+
+
+def _judged_beside(container_path: str, writing: bool):
+    """The fast half's answer for a file beside a source (``judge_beside``):
+    once the work began, a file it did not judge is a miss, never asked."""
+    handed = _handed_var.get()
+    if handed is None:
+        return _NOT_JUDGED
+    key = (_key(container_path), writing)
+    if key in handed.beside:
+        return handed.beside[key]
+    return None if handed.working else _NOT_JUDGED
 
 
 # ---------------------------------------------------------------------------
@@ -434,11 +623,18 @@ def safe_open_write(container_path: str):
     clean exit the bytes replace the name atomically beneath the mount with
     no component followed (a failure leaves no temp behind). The temp is
     ``.<name>.<hex>.partial`` beside the name, which the file sync skips and
-    retention reaps."""
+    retention reaps. A file the call hands the platform (``declare``) keeps
+    its temp instead: the platform gives it its name (``declared``)."""
     root, rel = _rel_beneath_root(container_path)
+    handed = _handed_var.get()
+    key = _key(container_path)
     try:
-        with safe_fs.atomic_writer(root, rel, mkdirs=True) as fh:
-            yield fh
+        if handed is not None and key in handed.files:
+            with _hidden_writer(root, rel, handed, key) as fh:
+                yield fh
+        else:
+            with safe_fs.atomic_writer(root, rel, mkdirs=True) as fh:
+                yield fh
     except safe_fs.SafeFsError as exc:
         raise PermissionError(
             f"Cannot write '{_to_agents_relative(container_path)}': {exc.strerror}"
@@ -446,6 +642,47 @@ def safe_open_write(container_path: str):
     book = _checked_var.get()
     if book is not None:
         book.pop(os.fspath(container_path), None)
+
+
+@contextlib.contextmanager
+def _hidden_writer(root: str, rel: str, handed: Handed, key: str):
+    """``safe_fs.atomic_writer``'s temp, beside ``rel`` under the same
+    temp name, kept on a clean exit (removed otherwise) and recorded as the
+    file's hidden copy. A second write of the file in the call replaces the
+    first copy."""
+    folder, _, name = rel.rpartition("/")
+    if folder:
+        safe_fs.mkdirs_beneath(root, folder)
+    hidden = (folder + "/" if folder else "") + safe_fs._temp_name(name)
+    bits = None
+    with contextlib.suppress(OSError):
+        st = safe_fs.lstat_beneath(root, rel)
+        if stat.S_ISREG(st.st_mode):
+            bits = stat.S_IMODE(st.st_mode)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = safe_fs.open_beneath(root, hidden, flags, 0o600 if bits is not None else 0o666)
+    kept = False
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            if bits is not None:
+                os.fchmod(fh.fileno(), bits)
+            yield fh
+            fh.flush()
+            os.fsync(fh.fileno())
+        kept = True
+    finally:
+        if not kept:
+            with contextlib.suppress(OSError):
+                safe_fs.unlink_beneath(root, hidden, missing_ok=True)
+    with handed.lock:
+        closed = handed.closed
+        earlier = None if closed else handed.files.get(key)
+        if not closed:
+            handed.files[key] = os.path.join(root, hidden)
+    # A copy that ends after the answer or the cancel is nobody's: it goes.
+    for stale in (os.path.join(root, hidden) if closed else None, earlier):
+        if stale:
+            _remove_hidden(stale)
 
 
 def _read_place(path: str | os.PathLike[str]) -> tuple[str, str]:
@@ -738,7 +975,8 @@ async def _notify_file_written(file_path: str) -> bool:
     local sessions. Fire-and-forget — tool success is independent of sync.
     """
     session_id, auth = _current_session()
-    if not PROXY_URL or not session_id or not auth:
+    if not PROXY_URL or not session_id or not auth or handing():
+        # A call that hands its files: the platform tells for each.
         return False
     agents_rel = _to_agents_relative(file_path)
     try:
@@ -758,7 +996,7 @@ async def _notify_file_written(file_path: str) -> bool:
 async def _push_image_preview(image_bytes: bytes, mime: str, caption: str = ""):
     """Push an inline image preview to the dashboard (user-visible)."""
     session_id, auth = _current_session()
-    if not PROXY_URL or not session_id or not auth:
+    if not PROXY_URL or not session_id or not auth or _asks_closed():
         return
     b64 = base64.b64encode(image_bytes).decode()
     try:
@@ -777,6 +1015,79 @@ async def _push_image_preview(image_bytes: bytes, mime: str, caption: str = ""):
             )
     except Exception as exc:
         logger.warning(f"Image preview push failed (non-fatal): {exc}")
+
+
+# The listen hook answers from the platform's own records, so it answers at
+# once: a call that waits longer holds the chat for nothing.
+LISTEN_TIMEOUT_S = 10.0
+# The longest line of the hook's the tool prints.
+LISTEN_WORDS_MAX = 400
+
+
+@dataclasses.dataclass(frozen=True)
+class Hearing:
+    """The platform's word on one clip of sound for this chat's model:
+    ``hear``, with the seconds of sound the chat has left and the engine's
+    line for handing the sound on (``words``), or not, with the platform's
+    sentence (``words``, empty when it cannot tell)."""
+    hear: bool
+    words: str = ""
+    seconds_left: float = 0.0
+
+
+def _hook_words(value) -> str:
+    """A line of the hook's as the tool prints it: plain text on one line,
+    at most ``LISTEN_WORDS_MAX`` characters; anything but text is none."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join("".join(c if c.isprintable() else " " for c in value).split())
+    return text[:LISTEN_WORDS_MAX]
+
+
+def _a_number(value) -> bool:
+    """A finite int or float, not a bool. A whole number past a float's
+    range is none: JSON carries one of any length."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+async def _ask_listen(path: str, seconds: float) -> Hearing:
+    """Whether this chat's model hears ``seconds`` of sound from ``path``
+    (agents-relative, the name resolve-path answered), asked of the platform
+    at each call: it knows the engine, the model, the account and the chat's
+    count, and charges the seconds (more than 0, at most 60). Sound goes
+    only on an HTTP 200 whose ``hear`` is True itself with a finite
+    ``seconds_left`` of 0 or more: what the chat has left after this clip.
+    Any other answer (none in ``LISTEN_TIMEOUT_S``, a platform without the
+    hook, a redirect, a page, a malformed body) cannot tell."""
+    session_id, auth = _current_session()
+    if not session_id or not PROXY_URL or not auth or _asks_closed():
+        return Hearing(False)
+    try:
+        async with asyncio.timeout(LISTEN_TIMEOUT_S):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(LISTEN_TIMEOUT_S)) as client:
+                resp = await client.post(
+                    f"{PROXY_URL}/v1/hooks/listen",
+                    json={"session_id": session_id, "path": path, "seconds": seconds},
+                    headers={"Authorization": auth},
+                )
+            data = resp.json() if resp.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, RecursionError, TimeoutError) as exc:
+        logger.info("the listen hook gave no answer: %s", type(exc).__name__)
+        return Hearing(False)
+    if not isinstance(data, dict):
+        logger.info("the listen hook answered %s", resp.status_code)
+        return Hearing(False)
+    left = data.get("seconds_left")
+    if data.get("hear") is True and _a_number(left) and left >= 0:
+        return Hearing(True, _hook_words(data.get("forward")), float(left))
+    if data.get("hear") is False:
+        return Hearing(False, _hook_words(data.get("sentence")))
+    return Hearing(False)
 
 
 class Stopped(Exception):
@@ -837,6 +1148,14 @@ def say_seconds(seconds: float) -> str:
         return f"{seconds} s"
     minutes = round(seconds / 60)
     return f"{minutes} min" if minutes < 90 else f"{minutes // 60} h {minutes % 60} min"
+
+
+def clock(seconds: float) -> str:
+    """A place in a file as a person reads it: 0:30.0, 1:02:03.5."""
+    tenths = round(seconds * 10)
+    hours, rest = divmod(tenths, 36000)
+    minutes, rest = divmod(rest, 600)
+    return f"{hours}:{minutes:02d}:{rest / 10:04.1f}" if hours else f"{minutes}:{rest / 10:04.1f}"
 
 
 def call_progress(every: float = 2.0):

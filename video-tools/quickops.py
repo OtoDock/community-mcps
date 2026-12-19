@@ -23,6 +23,7 @@ import audiofx as audiofx_mod
 import captions as captions_mod
 import color as color_mod
 import fonts as fonts_mod
+import shared
 import slowmo as slowmo_mod
 import stab as stab_mod
 from fftools import (
@@ -123,6 +124,43 @@ async def handle_edit_video(args: dict):
             except fonts_mod.FontError as exc:
                 return _fail([], "burn_subtitles", str(exc))
 
+    # Every file the ops read or write, and the output, is judged before the
+    # first op runs: a call that goes on as a job asks the platform nothing
+    # once its work began.
+    for op in operations:
+        kind = _op_type(op)
+        if kind not in _OPS:
+            return _fail([], kind or "(missing type)", f"unknown operation — valid: {', '.join(sorted(_OPS))}")
+    out_ext = _output_ext(operations)
+    default_name = Path(src).stem + "_edited" + out_ext
+    out_arg = args.get("output_path")
+    out = await _resolve_path(out_arg or str(Path(src).parent / default_name), writing=True)
+    adjusted = Path(out).suffix.lower() != out_ext.lower()
+    if adjusted:
+        # Another name is another place: judged again.
+        out = await _resolve_path(str(Path(out).with_suffix(out_ext)), writing=True)
+    try:
+        shared.declare(out)
+    except ValueError as exc:
+        return f"Error: {exc}"
+    judged = []
+    for op in operations:
+        try:
+            judged.append(await _with_files(op))
+        except ValueError as exc:
+            return _fail([], _op_type(op), str(exc))
+    operations = judged
+    if _op_type(operations[0]) == "stabilize" and shared.handing():
+        # A first stabilize reads and writes its analysis beside the source.
+        try:
+            shakiness = stab_mod.spec_params(operations[0])["shakiness"]
+        except ValueError as exc:
+            return _fail([], "stabilize", str(exc))
+        cache = [str(await asyncio.to_thread(stab_mod.sidecar_path, src, None, shakiness))]
+        await shared.judge_beside(cache, writing=False)
+        await shared.judge_beside(cache, writing=True)
+    shared.work_begins()
+
     notes: list[str] = []
     unsure = False
     tmp = Path(tempfile.mkdtemp(prefix="vt-edit-"))
@@ -130,12 +168,8 @@ async def handle_edit_video(args: dict):
         current = src
         for i, op in enumerate(operations):
             kind = _op_type(op)
-            handler = _OPS.get(kind)
-            if handler is None:
-                return _fail(notes, kind or "(missing type)",
-                             f"unknown operation — valid: {', '.join(sorted(_OPS))}")
             try:
-                current, note = await handler(current, tmp / f"step{i}", op)
+                current, note = await _OPS[kind](current, tmp / f"step{i}", op)
                 if isinstance(note, Unsure):
                     unsure = True
                     notes.append(f"check this: {kind}: {note.rstrip('.')}. Look at it with sample_frames first.")
@@ -144,15 +178,9 @@ async def handle_edit_video(args: dict):
             except (FFmpegError, ValueError) as exc:
                 return _fail(notes, kind, str(exc))
 
-        out_ext = Path(current).suffix
-        default_name = Path(src).stem + "_edited" + out_ext
-        out_arg = args.get("output_path")
-        out = await _resolve_path(out_arg or str(Path(src).parent / default_name), writing=True)
-        if Path(out).suffix.lower() != out_ext.lower():
-            # Another name is another place: judged again.
-            out = await _resolve_path(str(Path(out).with_suffix(out_ext)), writing=True)
+        if adjusted:
             notes.append(f"note: output extension adjusted to {out_ext}")
-        if current == src:
+        if current == src or Path(current).suffix.lower() != out_ext.lower():
             return _fail(notes, "pipeline", "nothing was produced")
         # The step's own file lands on the output beneath the mount, whole or
         # not at all, never through a link put on the way.
@@ -160,8 +188,8 @@ async def handle_edit_video(args: dict):
         await _notify_file_written(out)
 
         try:
-            size = await asyncio.to_thread(landed_size_mb, out)
-            info = await probe(out)
+            size = await asyncio.to_thread(landed_size_mb, shared.landed(out))
+            info = await probe(shared.landed(out))
             dur = media_duration(info)
             summary = f"{dur:.2f}s · {size:.1f} MB"
         except FileNotFoundError:
@@ -176,9 +204,46 @@ async def handle_edit_video(args: dict):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+async def _with_files(op: dict) -> dict:
+    """A copy of ``op`` with every file it names resolved for the session:
+    the files it reads, and the cut-out's alpha file, which it writes."""
+    import colormatch
+
+    kind = _op_type(op)
+    op = dict(op)
+    if kind == "concat":
+        op["paths"] = [await _resolve_path(p) for p in op.get("paths", [])]
+    elif kind == "replace_audio":
+        op["audio_path"] = await _resolve_path(op.get("audio_path", ""))
+    elif kind == "match_color" and op.get("ref"):
+        ref_path, _ = colormatch.parse_ref(op["ref"])
+        op["ref"] = f"{await _resolve_path(ref_path)}@{str(op['ref']).rpartition('@')[2]}"
+    elif kind == "burn_subtitles":
+        op["subtitle_path"] = await _resolve_path(op.get("subtitle_path", ""))
+        if op.get("font_file"):
+            op["font_file"] = await _resolve_path(op["font_file"])
+    elif kind == "cut_out" and isinstance(op.get("alpha"), str) and op["alpha"].lower().endswith(".webm"):
+        op["alpha"] = await _resolve_path(op["alpha"], writing=True)
+        shared.declare(op["alpha"])
+    return op
+
+
+def _output_ext(operations: list[dict]) -> str:
+    """The kind of file the last op makes, as its name ends."""
+    last = operations[-1]
+    kind = _op_type(last)
+    if kind == "extract_audio":
+        return _AUDIO_EXTS.get(str(last.get("format", "wav")).lower(), ".wav")
+    return {"to_gif": ".gif", "to_webp": ".webp"}.get(kind, ".mp4")
+
+
+#: The last line of an edit that stopped: the answer of a failed edit.
+STOPPED = "Pipeline stopped — no output written."
+
+
 def _fail(notes: list[str], kind: str, message: str) -> str:
     notes.append(f"error: {kind}: {message}")
-    notes.append("Pipeline stopped — no output written.")
+    notes.append(STOPPED)
     return "\n".join(notes)
 
 
@@ -377,7 +442,7 @@ async def _op_fps(src: str, base, op: dict):
 
 
 async def _op_concat(src: str, base, op: dict):
-    others = [await _resolve_path(p) for p in op.get("paths", [])]
+    others = list(op.get("paths", []))
     if not others:
         raise ValueError("concat needs paths=[…] to append")
     paths = [src] + others
@@ -666,7 +731,7 @@ async def _op_extract_audio(src: str, base, op: dict):
 
 
 async def _op_replace_audio(src: str, base, op: dict):
-    audio = await _resolve_path(op.get("audio_path", ""))
+    audio = op.get("audio_path", "")
     if await _missing(audio):
         raise ValueError(f"audio file not found: {op.get('audio_path')}")
     out = str(base) + ".mp4"
@@ -692,7 +757,6 @@ async def _op_match_color(src: str, base, op: dict):
         raise ValueError('match_color needs ref: "path@seconds" '
                          "(the frame to match this video to)")
     ref_path, ref_time = colormatch.parse_ref(ref)
-    ref_path = await _resolve_path(ref_path)
     if await _missing(ref_path):
         raise ValueError(f"reference file not found: {ref}")
     info = await probe(src)
@@ -858,7 +922,7 @@ async def _op_loudnorm(src: str, base, op: dict):
 
 
 async def _op_burn_subtitles(src: str, base, op: dict):
-    sub = await _resolve_path(op.get("subtitle_path", ""))
+    sub = op.get("subtitle_path", "")
     if await _missing(sub):
         raise ValueError(f"subtitle file not found: {op.get('subtitle_path')}")
     info = await probe(src)
@@ -875,7 +939,7 @@ async def _op_burn_subtitles(src: str, base, op: dict):
     font_file = op.get("font_file")
     fetched = None
     if font_file:
-        font_src = await _resolve_path(font_file)
+        font_src = font_file
         if await _missing(font_src):
             raise ValueError(f"font file not found: {font_file}")
         fonts_dir = Path(str(base) + "-fonts")

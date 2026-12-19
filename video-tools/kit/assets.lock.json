@@ -1,11 +1,11 @@
 {
-  "what": "The files of the Video Tools asset archive: CC0 HDRIs and low-poly props a 3D scene may load, and cut_out's matting model. None is in git; the image's build fetches the archive by its sha256 (dev/video-tools/build_assets.py builds it).",
-  "version": "2026.12.1",
+  "what": "The files of the Video Tools asset archive: CC0 HDRIs and low-poly props a 3D scene may load, and cut_out's matting model. None is in git; the image's build fetches the archive by its sha256.",
+  "version": "2026.12.2",
   "archive": {
-    "name": "video-tools-assets-2026.12.1.tar.gz",
-    "bytes": 31193178,
-    "sha256": "c6589bdf4070b974e6fcf937810b21c006af6e5fd71f248553328ee70527e66a",
-    "url": "https://github.com/OtoDock/community-mcps/releases/download/video-tools-assets-2026.12.1/video-tools-assets-2026.12.1.tar.gz"
+    "name": "video-tools-assets-2026.12.2.tar.gz",
+    "bytes": 31193163,
+    "sha256": "04f2cfa6103fff35f194d78b0f690d1294e599a8ad611da0f90a0b70785f0d6c",
+    "url": "https://github.com/OtoDock/community-mcps/releases/download/video-tools-assets-2026.12.2/video-tools-assets-2026.12.2.tar.gz"
   },
   "licenses_allowed": [
     "CC0-1.0",
@@ -140,7 +140,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 31852,
       "sha256": "6d39d296d3c1158d2534436bdc9722897fdebd8ce4870a8ac22310b4ba02105d",
       "license": "CC0-1.0",
@@ -177,7 +177,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 31900,
       "sha256": "9be998b4f8cdd385630ae19cad74cb98ee5f4676b320e29a8c2f08e5a29daa35",
       "license": "CC0-1.0",
@@ -214,7 +214,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 31904,
       "sha256": "f56c8ea3aee82c7ad34c2d2c700075712114fceccdc47a5f2ffc753a35054f8e",
       "license": "CC0-1.0",
@@ -251,7 +251,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 32768,
       "sha256": "4e3d3b5141441d3f0c99605df51a0a48c238f1dd1a4e3a9307885ff31040b239",
       "license": "CC0-1.0",
@@ -288,7 +288,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 32792,
       "sha256": "0abc0f9d7aa817a92b3755c2e8de2c0185583ef97136e6ec7d6ea2b5e685a56b",
       "license": "CC0-1.0",
@@ -325,7 +325,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 35032,
       "sha256": "96b0c36d4f23da52784c59bde2d54ce44506181d05cee69edca55706e6122c98",
       "license": "CC0-1.0",
@@ -362,7 +362,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 31652,
       "sha256": "99ab160f5f3c2533717d447e13567c0a43beb3e11a74b08a123aafb944543ec0",
       "license": "CC0-1.0",
@@ -399,7 +399,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 31864,
       "sha256": "6637220d267ffa0687825d4293e23122aadd0b439caa510bec7b4cefbe8e8ebc",
       "license": "CC0-1.0",
@@ -436,7 +436,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 31904,
       "sha256": "4a30b91d3ee6aae2c2fbb1225d64ff849558cefce93e6d084915c4a5e28a22cd",
       "license": "CC0-1.0",
@@ -473,7 +473,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 45852,
       "sha256": "688144e2b52838ecdcffbfa4078f565cd356d7f19ae76581f12c8c01dc10ccfa",
       "license": "CC0-1.0",
@@ -510,7 +510,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 35080,
       "sha256": "507dcc82afc254d1eb41452415ff74b8747fedf0293b4a4277adbcd2aa712da6",
       "license": "CC0-1.0",
@@ -547,7 +547,7 @@
           "sha256": "dec912e8cc8f8d09c29be48dda0daad90e653939c4e6fc799309ec1ae7a4cbcd"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 136176,
       "sha256": "f462e3033919c52df80517410332b7c2b14606e7216577258b0d7612586af62e",
       "license": "CC0-1.0",
@@ -584,7 +584,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 38380,
       "sha256": "5ea9359e6bc3ae58cd466e6d3769dbddc0361605c2de815ed739fbfe64638930",
       "license": "CC0-1.0",
@@ -621,7 +621,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 34276,
       "sha256": "6b51f1091195b7ce00d522562cc949a8ebc9c5de848315889266df174ccbee7f",
       "license": "CC0-1.0",
@@ -658,7 +658,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 33472,
       "sha256": "30791588df73c1d06bf9469c56063ddc13ab9c56ad1e7493de63980292251ef2",
       "license": "CC0-1.0",
@@ -695,7 +695,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 27816,
       "sha256": "02297f1ed26fe12a5f6f3694370e6bf81e690ba2c94bc0f29946badc3942f7f2",
       "license": "CC0-1.0",
@@ -732,7 +732,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 26244,
       "sha256": "ec3290c87188c433d36b5fba12b58db32052f6c38e1ec22cc4d1b4af088133a2",
       "license": "CC0-1.0",
@@ -769,7 +769,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 29344,
       "sha256": "156ba38a462f6d43d517e1f74e296cb2fe1a39d3f15189a80c155d76e91809f1",
       "license": "CC0-1.0",
@@ -806,7 +806,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 41600,
       "sha256": "2cb4e37dbd48273c26d645d3f617022132258fdefa9b9483ea780ccfdfe03b23",
       "license": "CC0-1.0",
@@ -843,7 +843,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 38996,
       "sha256": "760730b1bb1effe194cff9a845cb34a808abd7bdb2e5f4be0190d8f9e02ee263",
       "license": "CC0-1.0",
@@ -880,7 +880,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 42772,
       "sha256": "031550faeef8bd7809b7294d5dfa53ff51acd9bfd3f2e8c1dc774169442c8da4",
       "license": "CC0-1.0",
@@ -917,7 +917,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 40244,
       "sha256": "7f1ed583219592c753ef4903a1f103afcb42e7ed5d900dd1ae56dc5343c340b5",
       "license": "CC0-1.0",
@@ -954,7 +954,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 28624,
       "sha256": "88335223afc7ff04b5a24a6a668a0a32910961769030127f86fd8fcf39c94fca",
       "license": "CC0-1.0",
@@ -991,7 +991,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 18712,
       "sha256": "42a02faef82d1e7ff816b914a51d70c76580a80d01a718b16c51eddfb60232b4",
       "license": "CC0-1.0",
@@ -1028,7 +1028,7 @@
           "sha256": "de62db37a80d1801c3d9eb674890ae04b04469e0c149481a51fa250562c628dc"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 34548,
       "sha256": "f1a337b605f4530135ec8c7851bde9d02ac135f670f6df79b267e6bf01a17c5d",
       "license": "CC0-1.0",
@@ -1065,7 +1065,7 @@
           "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 80008,
       "sha256": "9f6bfc97ed7d416beb4ede60fbb0a553e0037055193a6b134a10135e51d37e27",
       "license": "CC0-1.0",
@@ -1102,7 +1102,7 @@
           "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 83376,
       "sha256": "4de01d2ac160f73b65fec9c8e670805b7f28d6624c74a293d9c210ae201fd67b",
       "license": "CC0-1.0",
@@ -1139,7 +1139,7 @@
           "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 70720,
       "sha256": "364ebc7676adbbded8fcb9382a4245c92dce8f2e248a27db64ef2b82c30bc8d6",
       "license": "CC0-1.0",
@@ -1176,7 +1176,7 @@
           "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 106084,
       "sha256": "7505c56239acb7c462dc000f077f6c64251b361c393d05c1bbc041595ac6d5bd",
       "license": "CC0-1.0",
@@ -1213,7 +1213,7 @@
           "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 28432,
       "sha256": "87f850564d711a100c479edbc23b2efe28f6614bdbbf8cb53c85f5a3b3772b7c",
       "license": "CC0-1.0",
@@ -1250,7 +1250,7 @@
           "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 51968,
       "sha256": "207b810394ce959838d001be240d1b5f840e9efc3f7e8fe55edc07cdc434e269",
       "license": "CC0-1.0",
@@ -1287,7 +1287,7 @@
           "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 24084,
       "sha256": "9d5e8cda6570d4f62b79b2e667e1cdbd44983e55b10e03002ba6f7c6b9f42ad6",
       "license": "CC0-1.0",
@@ -1324,7 +1324,7 @@
           "sha256": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 24876,
       "sha256": "1deb113375de9adf980bda69e7c946ad1811ff4f694d6e0069be5e29b2463835",
       "license": "CC0-1.0",
@@ -1361,7 +1361,7 @@
           "sha256": "5301a06866ba3be68dcc14cc429bd6d0f69004b72884283715d7e233f2e9782e"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 20516,
       "sha256": "8453f1de1ea6a8534e369cd614d71321f7bbf7db5ae66425094a51eb6191a19a",
       "license": "CC0-1.0",
@@ -1398,7 +1398,7 @@
           "sha256": "5301a06866ba3be68dcc14cc429bd6d0f69004b72884283715d7e233f2e9782e"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 24544,
       "sha256": "4c1a047cce128c2e25829eab9225f4d205f18e826678c121b7a2878b6cbce25c",
       "license": "CC0-1.0",
@@ -1435,7 +1435,7 @@
           "sha256": "1bfff8f880c5e5e1b793bc46fa1f91149b7f70766174a817b3d5962495c5e40f"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 31412,
       "sha256": "b27e1a93b94f169456c08bc3aeadb604af80c82bcbbca3fbd37d35d1e933a359",
       "license": "CC0-1.0",
@@ -1472,7 +1472,7 @@
           "sha256": "1bfff8f880c5e5e1b793bc46fa1f91149b7f70766174a817b3d5962495c5e40f"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 51040,
       "sha256": "94416443562ac74d6e96796af1fa7ac0b2ad513c98ec0fc12636e96c69b8d4f1",
       "license": "CC0-1.0",
@@ -1509,7 +1509,7 @@
           "sha256": "1bfff8f880c5e5e1b793bc46fa1f91149b7f70766174a817b3d5962495c5e40f"
         }
       ],
-      "made": "packed into one .glb by build_assets.py: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
+      "made": "packed into one .glb: the .gltf's JSON, with its .bin as the binary chunk and its texture as a buffer view in place of their file names; nothing of the model changed",
       "bytes": 30780,
       "sha256": "56c0b768eb2e2bd3cdabd0d518260cb8e61b23d4c3270837c1c2ff67d22ccfc0",
       "license": "CC0-1.0",

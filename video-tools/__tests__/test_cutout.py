@@ -462,7 +462,8 @@ def test_the_alpha_files_place_is_judged_before_any_work(stand_in, tmp_path, mon
             assert writing
             raise ValueError("Cannot write 'cut.webm': not this session's place")
         return path
-    monkeypatch.setattr(shared, "_resolve_path", judge)
+    # edit_video judges every file of its ops before the first one runs.
+    monkeypatch.setattr(quickops, "_resolve_path", judge)
     src = _make(tmp_path / "count.mp4", _counting(10))
     text = _cut(src, tmp_path / "matte.mp4", alpha=str(tmp_path / "cut.webm"))
     assert _error(text) == "error: cut_out: Cannot write 'cut.webm': not this session's place"

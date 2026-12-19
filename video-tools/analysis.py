@@ -17,16 +17,33 @@ import re
 import tempfile
 from pathlib import Path
 
-from mcp.types import ImageContent, TextContent
+from mcp.types import AudioContent, ImageContent, TextContent
 
 import color as color_mod
-from fftools import audio_stream, colr_box, media_duration, probe, refuse_interlaced, run_ffmpeg, stream_color, stream_fps, stream_rotation, timecode, video_start, video_stream
+from fftools import (
+    FFmpegError,
+    audio_stream,
+    audio_streams,
+    colr_box,
+    media_duration,
+    probe,
+    refuse_interlaced,
+    run_ffmpeg,
+    stream_color,
+    stream_end,
+    stream_fps,
+    stream_rotation,
+    timecode,
+    video_start,
+    video_stream,
+)
 import shared
 from shared import (
     Stop,
     _notify_file_written,
     _resolve_path,
     _to_agents_relative,
+    clock,
     in_thread_until_cancelled,
     open_capture,
     opened_name,
@@ -68,17 +85,17 @@ async def _merge_sidecar(media_path: str, key: str, payload: dict) -> Path | Non
     return Path(judged)
 
 
-def _png_content(png_bytes: bytes) -> ImageContent:
+def _png_content(png_bytes: bytes, mime: str = "image/png") -> ImageContent:
     return ImageContent(
         type="image",
         data=base64.b64encode(png_bytes).decode(),
-        mimeType="image/png",
+        mimeType=mime,
     )
 
 
 def _grid(cells: list[tuple[str, "object"]], columns: int = 4,
-          cell_width: int = 320) -> bytes:
-    """Label+image cells → grid PNG bytes."""
+          cell_width: int = 320, jpeg_quality: int | None = None) -> bytes:
+    """Label+image cells → grid PNG bytes, or JPEG with ``jpeg_quality``."""
     from PIL import Image, ImageDraw
 
     label_h = 20
@@ -96,7 +113,10 @@ def _grid(cells: list[tuple[str, "object"]], columns: int = 4,
         grid.paste(img, (cx, cy + label_h))
         draw.text((cx + 5, cy + 3), label, fill="#e0e0e0")
     buf = io.BytesIO()
-    grid.save(buf, format="PNG")
+    if jpeg_quality is None:
+        grid.save(buf, format="PNG")
+    else:
+        grid.save(buf, format="JPEG", quality=jpeg_quality)
     return buf.getvalue()
 
 
@@ -751,18 +771,25 @@ def _millis(seconds: float) -> str:
     return f"{seconds:.3f}".rstrip("0").rstrip(".")
 
 
-async def filmstrip(path: str, times: list[float], height: int, out: str) -> None:
-    """The frames of ``path`` at ``times``, each ``height`` pixels tall, side
-    by side in the JPEG ``out``. One ffmpeg run under a claim at the gate,
-    with a fast seek per frame, so a long clip is never decoded whole."""
+def _strip_args(path: str, times: list[float], height: int) -> list[str]:
+    """ffmpeg's inputs and graph for the frames of ``path`` at ``times``,
+    each ``height`` pixels tall, side by side in one picture: a fast seek
+    and one decoder thread per frame, so a long clip is never decoded whole.
+    The output's options and name follow."""
     count = len(times)
     inputs: list[str] = []
     for t in times:
         inputs += ["-threads", "1", "-ss", f"{t:.3f}", "-i", path]
     chains = ";".join(f"[{i}:v:0]scale=-2:{height},setsar=1[f{i}]" for i in range(count))
-    graph = chains + ";" + "".join(f"[f{i}]" for i in range(count)) + f"hstack=inputs={count}[strip]"
-    await run_ffmpeg(inputs + ["-filter_complex", graph, "-map", "[strip]", "-frames:v", "1",
-                               "-q:v", "4", out], timeout=120, heavy=True)
+    graph = (chains.replace("[f0]", "[strip]") if count == 1 else
+             chains + ";" + "".join(f"[f{i}]" for i in range(count)) + f"hstack=inputs={count}[strip]")
+    return inputs + ["-filter_complex", graph, "-map", "[strip]", "-frames:v", "1"]
+
+
+async def filmstrip(path: str, times: list[float], height: int, out: str) -> None:
+    """The frames of ``path`` at ``times``, each ``height`` pixels tall, side
+    by side in the JPEG ``out``. One ffmpeg run under a claim at the gate."""
+    await run_ffmpeg(_strip_args(path, times, height) + ["-q:v", "4", out], timeout=120, heavy=True)
 
 
 async def handle_render_filmstrip(args: dict):
@@ -821,3 +848,209 @@ async def handle_render_filmstrip(args: dict):
     frame_w = int(round(w * height / max(h, 1) / 2) * 2)
     return json.dumps({"output": _to_agents_relative(out), "count": count, "height": height,
                        "frame_width": frame_w, "start": start, "end": end, "times": times})
+
+
+# ---------------------------------------------------------------------------
+# listen — a window of a file's sound, handed to the chat's model as sound
+# ---------------------------------------------------------------------------
+#
+# The tool knows no engine, model or account: the platform's hook says per
+# call whether this chat's model hears the clip, and counts the chat's sound.
+# The clip is made first and the hook asked with its length, so a failed
+# encode is never charged; on a "no" the bytes are dropped. No byte of sound
+# goes into a text block, a log line or a file.
+
+LISTEN_MAX_S = 60.0
+LISTEN_MIN_S = 1.0
+LISTEN_MAX_FRAMES = 8
+# Mono, 24 kHz, MP3 at 48 kbit/s: 60 s is 360 kB, 480,000 characters of base64.
+LISTEN_RATE = 24000
+LISTEN_BITRATE = "48k"
+LISTEN_TIMEOUT_S = 60
+# The whole answer, every block's base64 and the text: Codex turns a result
+# past about 1 MB into cut text, which carries the base64 into the chat.
+LISTEN_ANSWER_MAX_CHARS = 800_000
+LISTEN_JPEG_QUALITY = 80
+# Each frame of the grid holds the same area as a 320x180 one, at most 320
+# wide: a 9:16 frame is 180x320, so a portrait grid weighs what a landscape
+# one does.
+_LISTEN_CELL_AREA = 320 * 180
+_LISTEN_CELL_MAX_WIDTH = 320
+# A frame above 1080p decodes large: a run of them claims at the gate, as a
+# filmstrip's does (8 frames of a 4K source held about 960 MB, of 1080p 310).
+_LISTEN_BIG_HEIGHT = 1080
+CANNOT_TELL = "this OtoDock cannot tell whether the chat's model hears sound"
+NO_FRAME = "the video gives no frame in this window"
+# The words name no tool the chat may lack: an agent sent to a missing one
+# may build a speech recogniser of its own through the shell.
+NOTHING_SENT = ("Nothing was sent: {why}. For the words, use a transcription tool if this chat has "
+                "one. For levels and pauses, use analyze_audio. Otherwise tell the person what could "
+                "not be checked, and do not install or build a speech recogniser.")
+TOO_LARGE = ("Error: this clip and its frames make an answer too large to send, so nothing was sent: "
+             "ask for a shorter window or fewer frames.")
+
+
+def _listen_seconds(value, name: str) -> float | None:
+    """A start or an end: a finite number of seconds, 0 or more (None when
+    not given). A bool, a text that is no number, NaN or an infinity is
+    refused (``ValueError``), as a count of them would break."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError):
+        seconds = math.nan
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"{name} must be a number of seconds, 0 or more")
+    return seconds
+
+
+def _listen_frames(value) -> int:
+    if value is None:
+        return 0
+    if (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, float) and value.is_integer()):
+        if 0 <= value <= LISTEN_MAX_FRAMES:
+            return int(value)
+    raise ValueError(f"frames must be a whole number from 0 to {LISTEN_MAX_FRAMES}")
+
+
+def _listen_window(start: float, end: float | None, length: float) -> tuple[float, float, float]:
+    """The window ``start``..``end`` in a sound ``length`` seconds long, and
+    its length to the millisecond, which the hook is sent and charges: end
+    by default ``start`` + 60 s or the sound's end, an end past the sound
+    taken at it. Refused (``ValueError``) when that length is not 1 to 60 s
+    inside the sound: the floats' own error never refuses a whole minute."""
+    if end is not None and end <= start:
+        raise ValueError("end must come after start")
+    if start >= length:
+        raise ValueError(f"start {start:g} s is at or past the end of the sound, which is "
+                         f"{length:.1f} s long")
+    end = min(start + LISTEN_MAX_S if end is None else end, length)
+    span = round(end - start, 3)
+    if span < LISTEN_MIN_S:
+        raise ValueError(f"the window must hold at least {LISTEN_MIN_S:g} s of the sound")
+    if span > LISTEN_MAX_S:
+        raise ValueError(f"listen hears at most {LISTEN_MAX_S:g} s a call: pass an end at most "
+                         f"{LISTEN_MAX_S:g} s after start")
+    return start, end, span
+
+
+async def _listen_clip(path: str, sound: dict, start: float, seconds: float) -> bytes:
+    """The window of the probed sound stream as MP3 bytes, its 0 at the
+    window's start: silence fills where the sound starts late or has a gap,
+    and the end is padded to the window. Bounded by ``-t``, never by the
+    length the file states. The seek before the input lands exactly on a
+    VBR MP3 with no seek table and on an ADTS AAC too (measured, ffmpeg 7)."""
+    mp3, _ = await run_ffmpeg(
+        ["-ss", f"{start:.3f}", "-i", path, "-map", f"0:{sound['index']}", "-vn", "-sn", "-dn", "-map_metadata", "-1",
+         "-af", "aresample=async=1:min_hard_comp=0.02:first_pts=0,apad", "-t", f"{seconds:.3f}",
+         "-ac", "1", "-ar", str(LISTEN_RATE), "-c:a", "libmp3lame", "-b:a", LISTEN_BITRATE,
+         "-id3v2_version", "0", "-write_xing", "0", "-f", "mp3", "pipe:1"],
+        timeout=LISTEN_TIMEOUT_S, heavy=False, capture_stdout=True)
+    if not mp3:
+        raise FFmpegError("the sound's window came out empty")
+    return mp3
+
+
+async def _listen_grid(path: str, info: dict, vs: dict, start: float, end: float,
+                       count: int) -> bytes:
+    """``count`` frames spread over the window, taken in one run by the
+    filmstrip's extraction, as one labelled JPEG grid. A frame is held inside
+    the picture, whose end is its stream's (a recording that states no length
+    is read to its last packet)."""
+    from PIL import Image
+
+    w, h = int(vs.get("width") or 16), int(vs.get("height") or 9)
+    if round(stream_rotation(vs)) % 180:
+        w, h = h, w
+    cell = min(_LISTEN_CELL_MAX_WIDTH, max(32, int(round(math.sqrt(_LISTEN_CELL_AREA * w / max(h, 1)) / 2)) * 2))
+    height = min(720, max(32, int(round(cell * h / max(w, 1) / 2)) * 2))
+    last = await stream_end(path, info, vs)
+    times = [start + (end - start) * (i + 0.5) / count for i in range(count)]
+    if last:
+        times = [min(t, max(0.0, last - 0.05)) for t in times]
+    times = [round(t, 3) for t in times]
+    strip, _ = await run_ffmpeg(
+        _strip_args(path, times, height) + ["-c:v", "png", "-f", "image2pipe", "pipe:1"],
+        timeout=LISTEN_TIMEOUT_S, heavy=int(vs.get("height") or 0) > _LISTEN_BIG_HEIGHT,
+        capture_stdout=True)
+    if not strip:
+        raise FFmpegError(NO_FRAME)
+    picture = Image.open(io.BytesIO(strip)).convert("RGB")
+    width = picture.width // count
+    cells = [(clock(t), picture.crop((i * width, 0, (i + 1) * width, picture.height)))
+             for i, t in enumerate(times)]
+    return _grid(cells, columns=4, cell_width=width, jpeg_quality=LISTEN_JPEG_QUALITY)
+
+
+def _said(sentence: str) -> str:
+    return sentence.rstrip(" .!") or CANNOT_TELL
+
+
+async def handle_listen(args: dict):
+    try:
+        start = _listen_seconds(args.get("start"), "start") or 0.0
+        end = _listen_seconds(args.get("end"), "end")
+        frames = _listen_frames(args.get("frames"))
+    except ValueError as exc:
+        return f"Error: {exc}"
+    path = await _resolve_path(args["path"])
+    info = await probe(path)
+    sounds = audio_streams(info)
+    if not sounds:
+        return f"Error: '{args['path']}' has no sound"
+    # The stream a player plays: the one marked default, else the first.
+    sound = next((s for s in sounds if (s.get("disposition") or {}).get("default")), sounds[0])
+    vs = video_stream(info)
+    if frames and vs is None:
+        return f"Error: frames are pictures of a video, and '{args['path']}' has none"
+    length = await stream_end(path, info, sound)
+    if not length:
+        return f"Error: the length of the sound in '{args['path']}' cannot be read"
+    try:
+        # The window's length is what the platform charges, at most 60 s:
+        # the MP3 holds its codec's delay more, a few hundredths of a second.
+        start, end, seconds = _listen_window(start, end, length)
+    except ValueError as exc:
+        return f"Error: {exc}"
+
+    audio = base64.b64encode(await _listen_clip(path, sound, start, seconds)).decode()
+    shown: list[ImageContent] = []
+    if frames:
+        shown.append(_png_content(await _listen_grid(path, info, vs, start, end, frames), "image/jpeg"))
+
+    name = _to_agents_relative(path)
+    span = f"{clock(start)} to {clock(end)}"
+    channels = sound.get("channels") or 0
+    which = (f", sound stream {sounds.index(sound) + 1} of {len(sounds)}, {channels} channel"
+             f"{'' if channels == 1 else 's'}" if len(sounds) > 1 else "")
+
+    def heard(left: str, forward: str) -> str:
+        return "\n".join(line for line in (
+            f"Sent {span} of {name} ({seconds:g} s, mono{which}) to this chat's model as sound. It "
+            f"goes again with every later request until the chat is compacted. {left} of sound left "
+            "in this chat.",
+            f"The picture holds {frames} frames of the same window." if frames else "",
+            forward) if line)
+
+    def not_heard(sentence: str) -> str:
+        return "\n".join(line for line in (
+            f"{frames} frames of {span} of {name}." if frames else "",
+            NOTHING_SENT.format(why=_said(sentence))) if line)
+
+    # Counted before the platform is asked, its lines at their cap: an answer
+    # past the cap is never made, and nothing is charged for it.
+    widest = "x" * shared.LISTEN_WORDS_MAX
+    text = max(len(heard(widest, widest)), len(not_heard(widest)))
+    if len(audio) + sum(len(p.data) for p in shown) + text > LISTEN_ANSWER_MAX_CHARS:
+        return TOO_LARGE
+
+    hearing = await shared._ask_listen(name, seconds)
+    if hearing.hear:
+        return [AudioContent(type="audio", data=audio, mimeType="audio/mpeg"), *shown,
+                TextContent(type="text", text=heard(shared.say_seconds(hearing.seconds_left),
+                                                    hearing.words))]
+    return [*shown, TextContent(type="text", text=not_heard(hearing.words))]

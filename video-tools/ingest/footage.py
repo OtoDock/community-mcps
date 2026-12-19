@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import math
 import os
 import tempfile
 import time
@@ -41,6 +40,7 @@ import shared
 from fftools import (
     FFmpegError,
     audio_stream,
+    finite,
     heavy_run,
     media_duration,
     probe,
@@ -53,6 +53,7 @@ from fftools import (
 )
 from shared import (
     _notify_file_written,
+    clock,
     _resolve_path,
     _to_agents_relative,
     in_thread_until_cancelled,
@@ -177,16 +178,6 @@ def _speech_of_wav(wav: str) -> list[list[float]]:
 # --- one clip ----------------------------------------------------------------
 
 
-def _finite(value) -> float | None:
-    """A measure as a number, or None for one ffmpeg prints as ``-inf`` (a
-    silent track): JSON holds no infinity."""
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
-
-
 def _identity(path: str) -> dict:
     st = shared.read_identity(path)
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
@@ -293,9 +284,9 @@ async def _sound(path: str, duration: float, source: dict, sidecar: dict,
     if matches:
         try:
             meas = json.loads(matches[-1].group(0))
-            loudness = {"integrated_lufs": _finite(meas.get("input_i")),
-                        "true_peak_dbtp": _finite(meas.get("input_tp")),
-                        "lra": _finite(meas.get("input_lra"))}
+            loudness = {"integrated_lufs": finite(meas.get("input_i")),
+                        "true_peak_dbtp": finite(meas.get("input_tp")),
+                        "lra": finite(meas.get("input_lra"))}
         except (ValueError, TypeError):
             loudness = {}
     payload = {"version": SPEECH_VERSION, "duration": round(duration, 3), "source": source,
@@ -469,15 +460,10 @@ async def _read_clip(path: str, name: str, deadline: float, first: bool = False,
 # --- the three files ------------------------------------------------------------
 
 
-def _clock(seconds: float) -> str:
-    minutes, rest = divmod(float(seconds), 60)
-    return f"{int(minutes)}:{rest:04.1f}"
-
-
 def _clip_label(record: dict) -> str:
     bits = [record["name"]]
     if "duration" in record:
-        bits.append(_clock(record["duration"]))
+        bits.append(clock(record["duration"]))
     video = record.get("video")
     if video:
         bits.append(f"{video['width']}x{video['height']} @ {video['fps']:g}")
@@ -534,7 +520,7 @@ def contact_sheet(rows: list[tuple[dict, tuple | None]]) -> bytes | None:
             x = gap
             for n, t in enumerate(times):
                 sheet.paste(im.crop((n * frame_w, 0, (n + 1) * frame_w, im.height)).convert("RGB"), (x, y + _LABEL_H))
-                draw.text((x + 2, y + _LABEL_H + im.height + 1), _clock(t), fill="#a0a0a0")
+                draw.text((x + 2, y + _LABEL_H + im.height + 1), clock(t), fill="#a0a0a0")
                 x += THUMB_BOX + gap
         y += height
     if scale < 1.0:
@@ -555,7 +541,7 @@ def _loudness_cell(record: dict, loud: float | None, video: dict | None) -> str:
 def markdown_log(folder_rel: str, records: list[dict], skipped: list[str], not_reached: list[str]) -> str:
     good = [r for r in records if "duration" in r]
     lines = [f"# Footage log: {folder_rel}", "",
-             f"{len(records)} clip(s), {_clock(sum(r['duration'] for r in good))} in all, "
+             f"{len(records)} clip(s), {clock(sum(r['duration'] for r in good))} in all, "
              f"{sum(r.get('size_mb', 0) for r in good):.0f} MB.",
              "Speech is a guess from the sound alone. Use the Transcribe tool for the words.", "",
              "| Clip | Length | Picture | Shots | Loudness | Speech likely |", "|---|---|---|---|---|---|"]
@@ -565,7 +551,7 @@ def markdown_log(folder_rel: str, records: list[dict], skipped: list[str], not_r
                    + (f" {video['hdr']}" if video.get("hdr") else "")) if video else "sound only"
         loud = r.get("loudness", {}).get("integrated_lufs")
         lines.append("| " + " | ".join([
-            r["name"], _clock(r["duration"]) if "duration" in r else "?",
+            r["name"], clock(r["duration"]) if "duration" in r else "?",
             picture if "duration" in r else "not read",
             str(len(r["shots"])) if "shots" in r else "",
             _loudness_cell(r, loud, video),
@@ -576,10 +562,10 @@ def markdown_log(folder_rel: str, records: list[dict], skipped: list[str], not_r
         if r.get("problem"):
             lines.append(f"Problem: {r['problem']}")
         if len(r.get("shots", [])) > 1:
-            lines.append("Shots: " + ", ".join(f"{_clock(s['start'])}-{_clock(s['end'])}" for s in r["shots"][:60])
+            lines.append("Shots: " + ", ".join(f"{clock(s['start'])}-{clock(s['end'])}" for s in r["shots"][:60])
                          + (f", and {len(r['shots']) - 60} more" if len(r["shots"]) > 60 else ""))
         if r.get("speech"):
-            lines.append("Speech likely: " + ", ".join(f"{_clock(s['start'])}-{_clock(s['end'])}"
+            lines.append("Speech likely: " + ", ".join(f"{clock(s['start'])}-{clock(s['end'])}"
                                                          for s in r["speech"][:60])
                          + (f", and {len(r['speech']) - 60} more" if len(r["speech"]) > 60 else ""))
     if not_reached:
@@ -653,20 +639,39 @@ async def handle_log_footage(args: dict):
     targets = {}
     for ext in ("md", "json", "jpg"):
         targets[ext] = await _resolve_path(f"{out_folder.rstrip('/')}/{LOG_NAME}.{ext}", writing=True)
+    try:
+        for ext in ("json", "md", "jpg"):
+            shared.declare(targets[ext])
+    except ValueError as exc:
+        return f"Error: {exc}"
 
     earlier = await _earlier_log(out_folder)
-    rows: list[tuple[dict, tuple | None]] = []
-    not_reached: list[str] = []
     deadline = started + BUDGET_S
-    first = True
-    for index, name in enumerate(media):
+    # Every clip, and the analysis kept beside it, is judged before the first
+    # is read: a call that goes on as a job asks the platform nothing later.
+    places: dict[str, str | ValueError] = {}
+    for name in media:
         if _now() >= deadline:
-            not_reached = media[index:]
             break
         try:
-            path = await _resolve_path(f"{folder}/{name}")
+            places[name] = await _resolve_path(f"{folder}/{name}")
         except ValueError as exc:
-            rows.append(({"name": name, "path": name, "problem": str(exc)[:200]}, None))
+            places[name] = exc
+    beside = [str(analysis._sidecar_path(p, ".analysis.json")) for p in places.values() if isinstance(p, str)]
+    await shared.judge_beside(beside, writing=False)
+    await shared.judge_beside(beside, writing=True)
+    shared.work_begins()
+
+    rows: list[tuple[dict, tuple | None]] = []
+    not_reached: list[str] = []
+    first = True
+    for index, name in enumerate(media):
+        if _now() >= deadline or name not in places:
+            not_reached = media[index:]
+            break
+        path = places[name]
+        if isinstance(path, ValueError):
+            rows.append(({"name": name, "path": name, "problem": str(path)[:200]}, None))
             continue
         try:
             row = await _read_clip(path, name, deadline, first, earlier.get(name))

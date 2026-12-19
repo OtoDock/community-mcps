@@ -624,6 +624,20 @@ def _summary(joins: list[_JoinPlan], built: int, reused: int) -> list[dict]:
     return lines
 
 
+def beside(comp: dict, media_info: dict) -> list[str]:
+    """The analysis sidecars a grid may read (``_grids``): each join's
+    outgoing and incoming clips' and every music bed's."""
+    from analysis import _sidecar_path
+
+    joins = _plan(comp, media_info)
+    if not joins:
+        return []
+    beds = [c["src"] for t in comp.get("tracks", []) if t.get("kind") == "audio"
+            for c in t.get("clips", []) if isinstance(c, dict) and c.get("src") and not c.get("sfx")]
+    sources = dict.fromkeys([c.clip["src"] for j in joins for c in (j.a, j.b) if c.clip.get("src")] + beds)
+    return [str(_sidecar_path(src, ".analysis.json")) for src in sources]
+
+
 async def prepare(comp: dict, media_info: dict, *, issues: list, tmp=None, **ctx) -> None:
     """Every move's clips written with their moves in them, and each such
     clip's base-track sound pointed at its file."""

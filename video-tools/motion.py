@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import safe_fs
+import shared
 from fftools import FFmpegError, FFmpegTimeout, ff_color, heavy_run, media_duration, probe, run_ffmpeg
 import color as color_mod
 from motion_engine import capture as capture_mod
@@ -464,6 +465,9 @@ async def _freeze(doc: PageDoc) -> None:
     doc.frozen = True
     async with doc.turn:
         pass
+    # The capture is the work: a call that goes on as a job asks the
+    # platform nothing from here.
+    shared.work_begins()
 
 
 # The browser has no network of its own: every connection goes to a proxy on
@@ -1040,15 +1044,21 @@ async def handle_render_still(args: dict):
                       *([call.brand_said] if call else [])])
 
 
-async def _keep_cuts(out: str, cuts: list, composition: str, given_range) -> None:
-    """A label track's cuts in its sidecar, beside it, when the session may
-    write there, announced as the clip is: a session on a paired computer
-    gets it with the clip."""
+async def _cuts_place(out: str) -> str | None:
+    """Where a label track's cuts are kept, beside the clip, when the
+    session may write there: judged with the clip, before the capture."""
     import analysis
     side = await _write_beside(str(analysis._sidecar_path(out, templates_mod.LABELS_SUFFIX)))
     if side is not None:
-        await asyncio.to_thread(safe_write_bytes, side, templates_mod.labels_sidecar(cuts, composition, given_range))
-        await _notify_file_written(side)
+        shared.declare(side)
+    return side
+
+
+async def _keep_cuts(side: str, cuts: list, composition: str, given_range) -> None:
+    """A label track's cuts in its sidecar, announced as the clip is: a
+    session on a paired computer gets it with the clip."""
+    await asyncio.to_thread(safe_write_bytes, side, templates_mod.labels_sidecar(cuts, composition, given_range))
+    await _notify_file_written(side)
 
 
 async def handle_render_motion_clip(args: dict):
@@ -1099,6 +1109,11 @@ async def handle_render_motion_clip(args: dict):
     if Path(out).suffix.lower() != ext:
         # Another name is another place: judged again.
         out = await _resolve_path(str(Path(out).with_suffix(ext)), writing=True)
+    try:
+        shared.declare(out)
+        side = await _cuts_place(out) if call and call.cuts is not None else None
+    except ValueError as exc:
+        return f"Error: {exc}"
 
     tmp = Path(tempfile.mkdtemp(prefix="vt-motion-"))
     try:
@@ -1134,11 +1149,11 @@ async def handle_render_motion_clip(args: dict):
         shutil.rmtree(tmp, ignore_errors=True)
 
     await _notify_file_written(out)
-    if call and call.cuts is not None:
-        await _keep_cuts(out, call.cuts, str(args.get("composition")), args.get("range"))
+    if side is not None:
+        await _keep_cuts(side, call.cuts, str(args.get("composition")), args.get("range"))
     try:
-        size = await asyncio.to_thread(landed_size_mb, out)
-        info = await probe(out)
+        size = await asyncio.to_thread(landed_size_mb, shared.landed(out))
+        info = await probe(shared.landed(out))
         dur_note = f"{media_duration(info):.2f}s"
     except FileNotFoundError:
         return "Error: " + LANDED_GONE.format(name=Path(out).name)

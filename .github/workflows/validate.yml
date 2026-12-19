@@ -5,8 +5,7 @@ name: Validate catalog
 # installs against (mcps/manifest.schema.json of OtoDock/oto-dock, fetched at
 # the latest release and checked against its sha256: its id names the release,
 # so the two values move together after every publish, and the platform's
-# release gate reports a pin that lags). This file lives in the PREP repo and
-# is synced to the public catalog by dev/publish-catalog.sh.
+# release gate reports a pin that lags).
 
 on:
   push:
@@ -65,7 +64,7 @@ jobs:
         # must move its version (an install reads the version as the release).
         # In the public catalog a publish writes registry.json and signs it:
         # a pull request leaves it as its base had it, and a push to main
-        # keeps its signature. Here in the prep the list is unsigned and must
+        # keeps its signature. In the maintainers' own copy the list is unsigned and must
         # be current (the generator's --ci reads the repository's name).
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -106,6 +105,61 @@ jobs:
           print(f"{bad} critical tier(s)")
           sys.exit(1 if bad else 0)
           PY
+
+  # The test suite of every entry a pull request touches, inside the image
+  # built from that pull request (.github/scripts/entry-suite.sh): the packages
+  # and programs an install gets. Nothing is pushed and no secret is read. With
+  # no such entry touched it passes at once, so it can be a required check. A
+  # push to main runs none: the publish ran the suite before it.
+  tests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: The touched entries that have a suite
+        id: touched
+        run: |
+          # The checkout is the pull request merged into its base, and its
+          # first parent is that base. A file that moved counts where it was
+          # and where it is. A diff that fails stops the job.
+          git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          tr '\0' '\n' < "$RUNNER_TEMP/changed" | cut -d/ -f1 | sort -u > "$RUNNER_TEMP/folders"
+          list=""
+          while read -r e; do
+            [[ "$e" =~ ^[a-z0-9][a-z0-9._-]*$ ]] && [ -f "$e/manifest.json" ] || continue
+            if [ -d "$e/__tests__" ] || [ -d "$e/tests" ]; then
+              list="$list $e"
+            elif git cat-file -e "HEAD^1:$e/__tests__" 2>/dev/null || git cat-file -e "HEAD^1:$e/tests" 2>/dev/null; then
+              echo "::error::$e: this pull request takes the entry's test suite out"; exit 1
+            fi
+          done < "$RUNNER_TEMP/folders"
+          echo "entries=${list# }" >> "$GITHUB_OUTPUT"
+          echo "::notice::suites to run:${list:- none}"
+      - name: Set up Docker Buildx
+        if: steps.touched.outputs.entries != ''
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Each suite inside its entry's image
+        if: steps.touched.outputs.entries != ''
+        env:
+          ENTRIES: ${{ steps.touched.outputs.entries }}
+        run: |
+          rc=0
+          for e in $ENTRIES; do
+            if [ ! -f "$e/Dockerfile" ]; then
+              echo "::error::$e has a test suite and no Dockerfile: this job runs a suite inside the entry's image"; rc=1; continue
+            fi
+            # The published image's build cache, read without a login.
+            image="$(python3 -c "import json, sys; print((json.load(open(sys.argv[1])).get('server') or {}).get('image') or '')" "$e/manifest.json")"
+            cache=(); [ -z "$image" ] || cache=(--cache-from "type=registry,ref=${image%:*}:buildcache-linux-amd64")
+            docker buildx build --load -t "suite-$e" "${cache[@]}" "$e" || { rc=1; continue; }
+            bash .github/scripts/entry-suite.sh "$e" "suite-$e" || { echo "::error::$e: its test suite fails"; rc=1; }
+            docker rmi -f "suite-$e" >/dev/null
+          done
+          exit $rc
 
   # Every page of this catalog that is written for people follows the writing
   # rules: the files .prose.json names, on the oldest Python the check

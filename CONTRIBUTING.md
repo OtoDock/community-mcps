@@ -608,7 +608,7 @@ firewall rules to open, common gotchas, links to upstream docs.>
 
 ## Versioning
 
-This repo follows semver tags (`v0.1.0`, `v0.2.0`, …). The platform reads `registry.json` from `main`. Pinning a release to a tag is a roadmap item.
+This repo follows semver tags (`v0.1.0`, `v0.2.0`, …). The platform reads `registry.json` from `main`.
 
 **node/python MCPs are unpinned.** Their `source` is a bare package pointer (`npm:<pkg>` / `pypi:<pkg>`) and `version` is `""`. The upstream registry (npm / PyPI) is the version of record:
 

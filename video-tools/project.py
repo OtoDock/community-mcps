@@ -13,6 +13,7 @@ import composition as comp_mod
 import edit
 import jobs
 import renderer
+import shared
 from motion_engine import templates as templates_mod
 from fftools import memory_now
 from shared import (
@@ -281,6 +282,7 @@ async def handle_render_composition(args: dict):
 
     started = time.time()
     landed = False
+    shared.work_begins()
 
     def on_landing() -> None:
         nonlocal landed
@@ -291,8 +293,8 @@ async def handle_render_composition(args: dict):
     except asyncio.CancelledError:
         # The caller left. A file that landed is whole: its report says
         # so. Before that the output keeps what it had, and so does its
-        # report.
-        if landed:
+        # report. A waiting call's cancel removes its file: no report.
+        if landed and not shared.handing():
             await asyncio.shield(_report_end(plan, "done", started))
         raise
     except Exception as exc:

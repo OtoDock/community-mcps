@@ -12,6 +12,7 @@ import collections
 import contextlib
 import contextvars
 import json
+import math
 import os
 import re
 import shutil
@@ -693,12 +694,96 @@ def audio_stream(info: dict) -> dict | None:
     return None
 
 
+def audio_streams(info: dict) -> list[dict]:
+    """Every sound stream of a probed file, in the file's order."""
+    return [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
+
+
 def media_duration(info: dict) -> float:
     """Container duration in seconds (0.0 when unknown, e.g. still images)."""
     try:
         return max(0.0, float(info.get("format", {}).get("duration", 0.0)))
     except (TypeError, ValueError):
         return 0.0
+
+
+def finite(value) -> float | None:
+    """A number ffprobe or ffmpeg printed (a length, a time, a loudness), as
+    a finite float; None for "N/A", ``-inf`` (a silent track), a missing
+    field or anything else. JSON holds no infinity."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
+def _origin(info: dict) -> float:
+    """Where the file's own time starts: ffmpeg's ``-ss`` counts from here."""
+    return finite((info.get("format") or {}).get("start_time")) or 0.0
+
+
+def _tag_seconds(stream: dict) -> float | None:
+    """A Matroska stream's DURATION tag (``01:02:03.040000000``)."""
+    tags = stream.get("tags") or {}
+    text = next((v for k, v in tags.items() if k.upper() == "DURATION"), None)
+    parts = str(text).split(":") if text else []
+    if len(parts) != 3:
+        return None
+    try:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    except ValueError:
+        return None
+
+
+# A stream that states no length (a browser's recorder writes its WebM as a
+# stream, with no length and no index) is read to its end: ffprobe starts at a
+# point past any recording's end, which the demuxer reaches by reading the
+# file once, so only the last packets are printed.
+_END_READ_FROM = "100000000%"
+# Demuxers whose stated length is an estimate from the bitrate when the file
+# has no seek table (a VBR MP3 without its header, an ADTS AAC): 120 s of
+# sound measured 78 s and 64 s. Their sound's end is read first.
+ESTIMATED_LENGTH = frozenset({"mp3", "aac"})
+
+
+async def _last_packet_end(path: str, info: dict, stream: dict) -> float | None:
+    select = ("-select_streams", str(stream.get("index", "a:0")))
+    entries = ("-show_entries", "packet=pts_time,duration_time")
+    try:
+        read = await _ffprobe(path, *select, "-read_intervals", _END_READ_FROM, *entries)
+        if not read.get("packets"):
+            # ffprobe 7.0 can answer a seek past the end of a file with no
+            # index (a streamed WebM) with no packet at all, depending on its
+            # environment's size: the whole stream is read then.
+            read = await _ffprobe(path, *select, *entries)
+    except FFmpegError:
+        return None
+    ends = [pts + (finite(p.get("duration_time")) or 0.0)
+            for p in read.get("packets") or [] if (pts := finite(p.get("pts_time"))) is not None]
+    return max(0.0, max(ends) - _origin(info)) if ends else None
+
+
+async def stream_end(path: str, info: dict, stream: dict) -> float | None:
+    """Where a probed file's stream ends, its sound or its picture, in
+    seconds from the file's start: its start plus its own length (or its
+    Matroska tag), else the end of its last packet, which comes first for a
+    demuxer that estimates (``ESTIMATED_LENGTH``). Never the container's
+    length alone, which a muxer may not write or may write for another
+    stream. None when nothing says."""
+    names = str((info.get("format") or {}).get("format_name") or "").split(",")
+    if ESTIMATED_LENGTH.intersection(names):
+        end = await _last_packet_end(path, info, stream)
+        if end:
+            return end
+    first = finite(stream.get("start_time"))
+    begins = 0.0 if first is None else first - _origin(info)
+    length = finite(stream.get("duration"))
+    if length is None:
+        length = _tag_seconds(stream)
+    if length is not None and length > 0:
+        return max(0.0, begins) + length
+    return await _last_packet_end(path, info, stream)
 
 
 def stream_rotation(stream: dict) -> float:

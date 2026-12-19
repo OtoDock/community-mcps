@@ -21,6 +21,8 @@ Each module in MODULES may give:
 - ``prepare(comp, media_info, *, issues, tmp)``: an async pre-pass over
   the resolved composition, before stabilizing, ``tmp`` the render's
   scratch folder; ``expected_seconds(comp, media_info)`` its expected time.
+- ``beside(comp, media_info)``: the files beside a source its pre-pass
+  reads (``shared._read_beside``), judged in the render's fast half.
 
 A module is added with its import and its line in MODULES. composition
 imports this package, and a module here may import composition back: it
@@ -69,6 +71,11 @@ def rewrite_paths(clip: dict, mapping: dict) -> None:
     for m in MODULES:
         if hasattr(m, "rewrite_paths"):
             m.rewrite_paths(clip, mapping)
+
+
+def beside(comp: dict, media_info: dict) -> list[str]:
+    """The files beside a source the modules' pre-passes read."""
+    return [p for m in MODULES if hasattr(m, "beside") for p in m.beside(comp, media_info)]
 
 
 async def prepare(comp: dict, media_info: dict, *, issues: list, tmp=None) -> None:

@@ -496,7 +496,8 @@ def test_a_tool_call_starts_the_record_that_refuses_a_changed_file(proxy, monkey
 
     answer = asyncio.run(server.call_tool("edit_video", {
         "path": "/workspace/clip.mp4", "operations": [{"op": "trim", "start": 0, "end": 0.5}]}))
-    text = "\n".join(c.text for c in answer)
+    # A job tool's waiting call answers with its declaration's result.
+    text = "\n".join(c.text for c in answer.content)
     assert swapped and "changed after this call checked it" in text, text
     assert sorted(p.name for p in workspace.iterdir()) == ["clip.mp4"]
 
@@ -1088,12 +1089,13 @@ def test_the_busy_route_answers_whether_a_job_waits_or_runs(fresh_jobs):
 
 
 def test_the_manifest_declares_it_and_names_the_platform_its_paths_need():
-    """1.7.0 is the first platform whose resolve-path names the session's
-    agent, which every path check here needs."""
+    """2.1.0 is the first platform that holds a long call of a tool named
+    under ``server.jobs`` as a job and gives each file the call declares its
+    name: an older one would leave every file of a waiting call hidden."""
     root = Path(__file__).parent.parent
     manifest = json.loads((root / "manifest.json").read_text())
     assert manifest["server"]["busy_endpoint"] == "/busy"
-    assert manifest["platform_min_version"] == "1.7.0"
+    assert manifest["platform_min_version"] == "2.1.0"
 
 
 def test_every_always_loaded_skill_fits_the_platforms_cap():
@@ -1116,7 +1118,7 @@ def test_the_catalog_lists_the_manifest_version():
     registry = json.loads((root.parent / "registry.json").read_text())
     entry = next(m for m in registry["mcps"] if m["name"] == "video-tools")
     assert entry["version"] == manifest["version"]
-    assert entry["platform_min_version"] == "1.7.0"
+    assert entry["platform_min_version"] == "2.1.0"
 
 
 # ── With ffmpeg: the partial file, progress, the filmstrip ───────────────

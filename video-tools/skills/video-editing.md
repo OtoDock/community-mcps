@@ -15,9 +15,10 @@ tool renders.
 1. **Bring the footage in, then analyze every source once.** Common video,
    audio and picture files are read: convert another kind first. A
    playlist (HLS, DASH) is never read.
-   - From a link: `import_media` rather than the shell or a browser (the
-     card says why). It takes a direct link to a file or a public post on a
-     site. `conform: true` makes an edit intermediate, which phone and web
+   - From a link: `import_media` rather than the shell or a browser. It
+     keeps the source and its details, reads the file safely and lands it
+     where the other tools find it. It takes a direct link to a file or a
+     public post on a site. `conform: true` makes an edit intermediate, which phone and web
      footage with a changing frame rate needs. Tell the person that
      they answer for the right to use what they import. The answer names
      the site's license when it has one. An import that fails is reported
@@ -67,6 +68,37 @@ tool renders.
    colour. Fix, preview again, look again. Never skip this loop.
 6. **Final.** `mode: "final"`: high quality and two-pass loudness. Show it
    with `display_video`: it plays in the chat as it is.
+
+## Listening
+
+`listen` hands this chat's model up to 60 s of a sound file or a video's
+sound, when the model hears sound. Its answer says whether the sound was
+sent.
+
+- **When**: to pick the best take or quote by how it is said. To hear a
+  laugh, a breath or the music under a voice. To check an edit's sound
+  before you show it: loudness jumps, sync, edit sounds. For the words
+  alone the transcript is cheaper and exact. For levels use `analyze_audio`.
+- **How**: one call for each window of 30 to 60 s, chosen from the
+  transcript or `analyze_audio` first. Never cut slices of your own
+  through the shell. `frames` adds frames of the same window, to look and
+  listen at once.
+- **Whether the picture changes**: `analyze_video` gives the shots. A
+  frames grid shows only the moments it took. Never probe the picture
+  through the shell.
+- **The price**: each clip goes again with every later request until the
+  chat is compacted. Listen to the part you need, not the whole file. The
+  answer says how much sound the chat has left.
+- **In a script**: hand the sound and the picture on as the answer's last
+  line says, each found by its type. Never print the whole result, and
+  never hand one clip on twice.
+- **"Nothing was sent"**: take the words from a transcription tool when
+  this chat has one, and the levels and pauses from `analyze_audio`.
+  Without one, tell the person what you could not check. Never install,
+  download or build a speech recogniser or model of your own, and never
+  print the sound.
+- **A turn that fails with "audio input is too large"**: tell the person
+  the chat holds too much sound, and ask them to start a new chat.
 
 ## Craft: pace, cuts and restraint
 
@@ -667,10 +699,10 @@ it, so `degrees` is relative to what players show.
   otherwise the second waits. Work in rounds of preview and frames, not
   many small finals. A render that ran out of memory says so: render a
   shorter part, or ask an admin for more memory.
-- **A long render in the background**: `render_composition` with
-  `background: true` checks, starts and answers at once with a `job_id` and
-  `expected_s`. `render_status(job_id)` gives the percent, the step, the
-  time left and the report. `cancel_render` stops it.
-- **Waiting for it**: the card's rule, one wake and no polling. Say when
-  you expect it. Still running at the wake: one more wake at its
-  `seconds_left`.
+- **A long render waits in its call**: say when you expect it. Past 150 s
+  it reads "Still running as a job.": end the turn, and its answer and
+  file come by themselves, with nothing to wake or poll.
+- **In the background**: `background: true` answers at once with a
+  `job_id` and `expected_s`. Then one `schedule_continuation` at
+  `expected_s`, and `render_status(job_id)` once at the wake.
+  `cancel_render` stops it.

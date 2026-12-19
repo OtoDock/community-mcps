@@ -16,9 +16,11 @@ name: build-mcp-images
 # ARCHITECTURES: every image publishes linux/amd64 AND linux/arm64 as a
 # manifest list, so `docker pull` resolves per host with no compose change.
 # Each platform builds on a NATIVE runner (ubuntu-24.04-arm for arm64, free
-# for public repositories) and is pushed by digest; the `merge` job assembles
-# the list per MCP, applies the tags and refuses a list that lacks either
-# architecture. The build cache lives in the registry, keyed per MCP and
+# for public repositories) and is pushed by digest. The `boot` job then starts
+# each of them on such a runner, from the entry's own docker-compose.yml, and
+# waits for its healthcheck (.github/scripts/image-boot-check.sh). The `merge`
+# job assembles the list per MCP, applies the tags and refuses a list that lacks
+# either architecture. The build cache lives in the registry, keyed per MCP and
 # platform (`<image>:buildcache-<platform>` tags on each package).
 #
 # FIRST-RUN, ONE-TIME (per package): after the first successful push, open
@@ -26,9 +28,8 @@ name: build-mcp-images
 # (b) link it to this repository. GHCR packages default to private + unlinked.
 # Auth uses the built-in GITHUB_TOKEN (packages: write) — no PAT required.
 #
-# This file lives in the PREP repo and is synced to the public catalog by
-# dev/publish-catalog.sh; it runs on the public repo's main only (the
-# repository guard below keeps the prep's own pushes from building).
+# It runs on the public repository's main only: the repository guard below
+# keeps a fork's pushes, and the maintainers' own copy, from building.
 
 on:
   workflow_dispatch: {}
@@ -41,7 +42,7 @@ permissions:
 
 jobs:
   plan:
-    # Images publish only from the public catalog (never the prep or a fork).
+    # Images publish only from the public catalog, never from a fork.
     if: github.repository == 'OtoDock/community-mcps'
     runs-on: ubuntu-latest
     outputs:
@@ -144,11 +145,56 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  boot:
+    # Every image starts as an install starts it and answers its healthcheck,
+    # on the runner of its own architecture, before anything names it.
+    needs: [plan, build]
+    if: needs.plan.outputs.mcps != '[]'
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        mcp: ${{ fromJSON(needs.plan.outputs.mcps) }}
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Sanitise the platform for use in file/tag names
+        run: echo "PLATFORM_PAIR=${{ matrix.platform }}" | tr '/' '-' >> "$GITHUB_ENV"
+
+      - name: Download this image's digest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: ${{ runner.temp }}/digests
+          name: digests--${{ matrix.mcp }}--${{ env.PLATFORM_PAIR }}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start the image and wait for its health answer
+        env:
+          MCP: ${{ matrix.mcp }}
+        run: |
+          image="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['server']['image'])" "$MCP/manifest.json")"
+          # The directory holds one empty file, named by the digest of this leg.
+          digest="$(ls "$RUNNER_TEMP/digests")"
+          bash .github/scripts/image-boot-check.sh "$MCP" "${image%:*}@sha256:$digest"
+
   merge:
     # One manifest list per MCP from the per-platform digests, tagged from the
-    # manifest. A failed build leg skips this job (no `if: always()`), so a
-    # half-built image never gets a tag.
-    needs: [plan, build]
+    # manifest. A failed build leg or boot skips this job (no `if: always()`),
+    # so a half-built image, or one that does not start, never gets a tag.
+    needs: [plan, build, boot]
     if: needs.plan.outputs.mcps != '[]'
     runs-on: ubuntu-latest
     strategy:

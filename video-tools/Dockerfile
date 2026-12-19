@@ -25,12 +25,12 @@ RUN npm ci --ignore-scripts --no-audit --no-fund && node build.mjs --out lib
 # same for every platform, so the stage runs on the builder's own.
 # hadolint ignore=DL3029
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS assets
-ARG VT_ASSETS_URL=https://github.com/OtoDock/community-mcps/releases/download/video-tools-assets-2026.12.1/video-tools-assets-2026.12.1.tar.gz
+ARG VT_ASSETS_URL=https://github.com/OtoDock/community-mcps/releases/download/video-tools-assets-2026.12.2/video-tools-assets-2026.12.2.tar.gz
 # BuildKit reads a URL that answers 404 as "digest mismatch": the message can
 # mean that no archive is at the URL, not that the file changed.
 # hadolint takes a URL held in a build argument for a local file (DL3020).
 # hadolint ignore=DL3020
-ADD --checksum=sha256:c6589bdf4070b974e6fcf937810b21c006af6e5fd71f248553328ee70527e66a ${VT_ASSETS_URL} /assets.tar.gz
+ADD --checksum=sha256:04f2cfa6103fff35f194d78b0f690d1294e599a8ad611da0f90a0b70785f0d6c ${VT_ASSETS_URL} /assets.tar.gz
 RUN mkdir /out && tar -xzf /assets.tar.gz -C /out \
     && mv /out/LICENSES /out/index.json /out/assets/
 

@@ -30,6 +30,7 @@ import httpx
 
 import color as color_mod
 import fftools
+import shared
 from fftools import FFmpegError, audio_stream, media_duration, probe, run_ffmpeg, stream_color, stream_fps, video_stream
 from ingest import hop_proxy, netguard, ytdlp, ytdlp_update
 from ingest.exit_marker import FAILED, UNSET, platform_endpoints, read_exit
@@ -436,6 +437,11 @@ async def handle_import_media(args: dict):
     if exit_.state == FAILED:
         return f"Error: {netguard.CLOSE_FAILED}"
     out = await _resolve_path(args["output_path"], writing=True)
+    try:
+        shared.declare(out)
+    except ValueError as exc:
+        return f"Error: {exc}"
+    shared.work_begins()
     if _lock.locked():
         return f"Error: {BUSY}"
     async with _lock:
@@ -494,14 +500,18 @@ async def _import(url: str, out: str, spec: dict | None, exit_, home: str) -> st
 
     ext = Path(ready).suffix.lower()
     if Path(out).suffix.lower() != ext:
-        # Another name is another place: judged again.
-        out = await _resolve_path(str(Path(out).with_suffix(ext)), writing=True)
+        if shared.handing():
+            # The platform judges the name it gives the file.
+            out = shared.redeclare(out, str(Path(out).with_suffix(ext)))
+        else:
+            # Another name is another place: judged again.
+            out = await _resolve_path(str(Path(out).with_suffix(ext)), writing=True)
         notes.append(f"note: the file's extension is {ext}, what the media is")
     await asyncio.to_thread(place_file, ready, out)
     await _notify_file_written(out)
     try:
-        size_mb = await asyncio.to_thread(landed_size_mb, out)
-        facts = "a picture" if is_image else _facts(await probe(out))
+        size_mb = await asyncio.to_thread(landed_size_mb, shared.landed(out))
+        facts = "a picture" if is_image else _facts(await probe(shared.landed(out)))
     except FileNotFoundError:
         raise ImportFailed(LANDED_GONE.format(name=Path(out).name)) from None
     except FFmpegError:

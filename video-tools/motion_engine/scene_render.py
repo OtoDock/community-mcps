@@ -24,6 +24,7 @@ import urllib.parse
 from pathlib import Path
 
 import motion
+import shared
 from fftools import FFmpegError, FFmpegTimeout, media_duration, probe, run_ffmpeg
 from motion_engine import page as page_mod
 from motion_engine import scene as scene_mod
@@ -87,11 +88,16 @@ def document(payload: dict) -> bytes:
     return html.encode("utf-8")
 
 
-def page_doc(payload: dict) -> motion.PageDoc:
+def page_doc(payload: dict, places: dict | None = None) -> motion.PageDoc:
     """The page of a pass. A model file is asked for by the session's own
     path of it, relative to the session's folder (``""``) when it is
-    relative, as the scene named it."""
-    return motion._page_doc(document(payload), "")
+    relative, as the scene named it. ``places`` is the call's book of the
+    names its pages resolved, shared by every page of the call, so a later
+    pass asks the platform nothing."""
+    doc = motion._page_doc(document(payload), "")
+    if places is not None:
+        doc.places = places
+    return doc
 
 
 async def load_scene(args: dict) -> tuple[dict, str | None, str | None]:
@@ -139,6 +145,7 @@ async def sources(scene: dict, scene_dir: str | None) -> tuple[str | None, set[s
     in together: a scene counts none of them."""
     faults: list[str] = []
     files: dict[str, dict] = {}
+    pages: dict[str, str] = {}
     # What the page draws: every object, a file or a prop shown twice twice.
     drawn = 0
     for obj in scene["objects"]:
@@ -150,6 +157,7 @@ async def sources(scene: dict, scene_dir: str | None) -> tuple[str | None, set[s
                 found = await models_mod.resolve_file(obj["src"], scene_dir, obj["where"])
                 files[found["container"]] = found
                 obj["url"] = _model_url(found["path"])
+                pages[_page_name(obj["url"])] = found["container"]
                 obj["format"] = found["format"]
                 drawn += found["triangles"]
             else:
@@ -179,7 +187,14 @@ async def sources(scene: dict, scene_dir: str | None) -> tuple[str | None, set[s
             faults.append(str(exc))
     if faults:
         raise scene_mod.SceneError(faults)
+    scene["_pages"] = pages
     return hdri, set(files)
+
+
+def _page_name(url: str) -> str:
+    """The name a page's request of ``url`` is resolved by (``motion``'s
+    route): its path, unquoted."""
+    return urllib.parse.unquote(urllib.parse.urlsplit(url).path)
 
 
 def _measure_payload(scene: dict, hdri: str | None) -> dict:
@@ -262,9 +277,10 @@ async def _with_page(doc: motion.PageDoc, width: int, height: int, deadline: flo
             await browser.close()
 
 
-async def measure(scene: dict, hdri: str | None, deadline: float) -> tuple[dict, list[str]]:
+async def measure(scene: dict, hdri: str | None, deadline: float,
+                  places: dict | None = None) -> tuple[dict, list[str]]:
     """The page's measures of the scene, and what its route refused."""
-    doc = page_doc(_measure_payload(scene, hdri))
+    doc = page_doc(_measure_payload(scene, hdri), places)
     w, h = scene["size"]
     found = await _with_page(doc, min(w, 640), min(h, 640), deadline,
                              lambda page: page.evaluate("() => window.vtScene.measure()"))
@@ -292,6 +308,10 @@ async def prepare(args: dict) -> tuple[dict, str | None, set[str]]:
     hdri, inputs = await sources(scene, scene_dir)
     if scene_file is not None:
         inputs.add(scene_file)
+    # The brand's files a label's page links by the place they resolved to.
+    brand = scene["brand"] or {}
+    shown = [brand.get("logo")] + [f.get("path") for f in (brand.get("fonts") or {}).values() if isinstance(f, dict)]
+    scene["_pages"].update({path: path for path in shown if path})
     return scene, hdri, inputs
 
 
@@ -301,10 +321,11 @@ def _computed(scene: dict, measured: dict, *, stop) -> tuple[scene_mod.Built, li
     return built, scene_checks.checks(built)
 
 
-async def build(scene: dict, hdri: str | None, deadline: float) -> tuple[scene_mod.Built, list[str]]:
+async def build(scene: dict, hdri: str | None, deadline: float,
+                places: dict | None = None) -> tuple[scene_mod.Built, list[str]]:
     """The scene measured in the page, then every frame computed in a
     thread, which a cancel stops: ``(built, notes)``."""
-    measured, refused = await measure(scene, hdri, deadline)
+    measured, refused = await measure(scene, hdri, deadline, places)
     built, notes = await in_thread_until_cancelled(_computed, scene, measured)
     return built, refused + notes
 
@@ -395,9 +416,15 @@ async def handle_render_scene(args: dict):
             raise ValueError("the pose pass draws the mannequins' skeletons, and the scene has no mannequin")
         places = {key: await _resolve_path(path, writing=True) for key, path in files.items()}
         _clash(places, inputs, files)
-        built, notes = await build(scene, hdri, started + _PROBE_MAX_S)
+        for place in places.values():
+            shared.declare(place)
+        # Every page of the call finds the files the scene shows by the
+        # names ``prepare`` resolved: no page asks the platform.
+        pages = dict(scene["_pages"])
+        built, notes = await build(scene, hdri, started + _PROBE_MAX_S, pages)
     except (ValueError, RuntimeError) as exc:
         return _faults(exc)
+    shared.work_begins()
     from playwright.async_api import Error as PlaywrightError
 
     usable = motion.call_budget_s() - motion._ANSWER_MARGIN_S
@@ -413,7 +440,7 @@ async def handle_render_scene(args: dict):
             frames = tmp / name
             frames.mkdir()
             if name in scene_mod.PAGE_PASSES:
-                doc = page_doc(payload(built, name, hdri))
+                doc = page_doc(payload(built, name, hdri), pages)
                 w, h = built.scene["size"]
                 captured, total, failed = await motion._capture_frames(
                     doc, frames, w, h, built.fps, built.scene["duration"], False,
@@ -446,7 +473,7 @@ async def handle_render_scene(args: dict):
             if left <= 0:
                 return OUT_OF_TIME
             made["glb"] = tmp / "scene.glb"
-            made["glb"].write_bytes(await export_glb(built, hdri, time.monotonic() + min(_PROBE_MAX_S, left)))
+            made["glb"].write_bytes(await export_glb(built, hdri, time.monotonic() + min(_PROBE_MAX_S, left), pages))
         written = []
         for key, temp in made.items():
             await asyncio.to_thread(place_file, str(temp), places[key])
@@ -463,12 +490,12 @@ async def handle_render_scene(args: dict):
     return await _answer(built, written, notes)
 
 
-async def export_glb(built, hdri, deadline: float) -> bytes:
+async def export_glb(built, hdri, deadline: float, places: dict | None = None) -> bytes:
     """The scene and its moves as a .glb. The page refuses one past
     ``GLB_MAX_BYTES`` before it hands it over."""
     data = payload(built, "beauty", hdri, mode="export")
     data["glb_max"] = GLB_MAX_BYTES
-    doc = page_doc(data)
+    doc = page_doc(data, places)
     w, h = built.scene["size"]
     text = await _with_page(doc, min(w, 640), min(h, 640), deadline,
                             lambda page: page.evaluate("() => window.vtScene.exportGlb()"))
@@ -483,13 +510,13 @@ async def _answer(built, written: list[tuple[str, str]], notes: list[str]) -> st
     for name, place in written:
         await _notify_file_written(place)
         try:
-            size = await asyncio.to_thread(landed_size_mb, place)
+            size = await asyncio.to_thread(landed_size_mb, shared.landed(place))
         except FileNotFoundError:
             return "Error: " + LANDED_GONE.format(name=Path(place).name)
         extra = ""
         if place.endswith(".mp4"):
             try:
-                extra = f", {media_duration(await probe(place)):.2f} s"
+                extra = f", {media_duration(await probe(shared.landed(place))):.2f} s"
             except FFmpegError:
                 extra = ""
         if name == "glb":

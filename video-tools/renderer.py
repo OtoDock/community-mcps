@@ -45,17 +45,20 @@ from fftools import (
     video_start,
     video_stream,
 )
-from shared import (LANDED_GONE, _notify_file_written, cleanup_partials, landed_size_mb, logger, private_copy,
-                    safe_kind, safe_make_folder_of)
+import shared
+from shared import (LANDED_GONE, _notify_file_written, beneath_mount, cleanup_partials, landed_size_mb, logger,
+                    private_copy, safe_kind, safe_make_folder_of)
 from windows import SUBCLIP_PAD, estimate_window_bytes, plan_segments, spans_pruned, window_pruned
 
 PREVIEW_SHORT_SIDE = 540
 FRAMES_SHORT_SIDE = 480
-# How long one render's encode may run: a preview, a final render. The
-# manifest's limit for one call (``server.tool_timeout_sec``) is at least the
-# final's, so an engine never ends a call the renderer still runs.
+# How long one render's encode may run: a preview, a final render. A final
+# render that waits may go on as a platform job, whose limit is two hours; a
+# call that stays in its call ends at the manifest's limit
+# (``server.tool_timeout_sec``), which closes it and stops the encode, and a
+# background render at its job's (``jobs.JOB_MAX_S``).
 PREVIEW_TIMEOUT_S = 1200
-FINAL_TIMEOUT_S = 3600
+FINAL_TIMEOUT_S = 7200
 
 # Pruning slack at a range's edges: it covers the longest transition overlap
 # plus preset edge styling, so a clip that only contributes via a join at
@@ -335,12 +338,8 @@ def _stage_captions(resolved: dict, tmp: Path, canvas: tuple[int, int],
     return str(path), (str(fonts_dir) if fonts_dir else None)
 
 
-async def _prepare_stabilization(resolved: dict, media_info: dict, tmp: Path) -> None:
-    """Vidstab pass 1 for every stabilized clip: reuse or create the .trf
-    sidecar cache next to the source, stage a safe-named copy in the render
-    tmp dir (user-controlled source names must never reach the filtergraph),
-    and inject the transform params for the compiler (``_stab``)."""
-    n = 0
+def _stabilized(resolved: dict, media_info: dict):
+    """``(clip, span, params)`` of every stabilized clip, in order."""
     for track in resolved.get("tracks", []):
         if track.get("kind") not in ("video", "overlay"):
             continue
@@ -348,23 +347,36 @@ async def _prepare_stabilization(resolved: dict, media_info: dict, tmp: Path) ->
             spec = clip.get("stabilize")
             if not spec or not clip.get("src"):
                 continue
-            params = stab_mod.spec_params(spec)
             cin = float(clip.get("in", 0.0))
             cout = clip.get("out")
             if cout is None:
                 cout = float(media_info[clip["src"]]["duration"])
-            staged = tmp / f"stab{n}.trf"
-            n += 1
-            hit, sidecar = await stab_mod.ensure_trf(
-                clip["src"], (cin, float(cout)), params["shakiness"], str(staged))
-            if not hit and sidecar:
-                await _notify_file_written(sidecar)
-            # shakiness rides along for downstream cache keys (the flow
-            # mezzanine bakes the transform in — its identity includes it).
-            clip["_stab"] = {"trf": str(staged),
-                             "shakiness": params["shakiness"],
-                             "smoothing": params["smoothing"],
-                             "zoom": params["zoom"]}
+            yield clip, (cin, float(cout)), stab_mod.spec_params(spec)
+
+
+def _beside_files(resolved: dict, media_info: dict) -> list[str]:
+    """The files beside a source the work reads and writes: each stabilized
+    clip's transform cache. Blocking: a thread runs it."""
+    return [str(stab_mod.sidecar_path(clip["src"], span, params["shakiness"]))
+            for clip, span, params in _stabilized(resolved, media_info) if beneath_mount(clip["src"])]
+
+
+async def _prepare_stabilization(resolved: dict, media_info: dict, tmp: Path) -> None:
+    """Vidstab pass 1 for every stabilized clip: reuse or create the .trf
+    sidecar cache next to the source, stage a safe-named copy in the render
+    tmp dir (user-controlled source names must never reach the filtergraph),
+    and inject the transform params for the compiler (``_stab``)."""
+    for n, (clip, span, params) in enumerate(_stabilized(resolved, media_info)):
+        staged = tmp / f"stab{n}.trf"
+        hit, sidecar = await stab_mod.ensure_trf(clip["src"], span, params["shakiness"], str(staged))
+        if not hit and sidecar:
+            await _notify_file_written(sidecar)
+        # shakiness rides along for downstream cache keys (the flow
+        # mezzanine bakes the transform in — its identity includes it).
+        clip["_stab"] = {"trf": str(staged),
+                         "shakiness": params["shakiness"],
+                         "smoothing": params["smoothing"],
+                         "zoom": params["zoom"]}
 
 
 async def _prepare_slowmo(resolved: dict, media_info: dict,
@@ -905,6 +917,7 @@ async def plan_render(
 
     raw_out = output_path or default_output_path(comp_path, mode)
     out = await resolve(raw_out, writing=True)
+    shared.declare(out)
     await asyncio.to_thread(safe_make_folder_of, out)
     report_path, report_note = None, ""
     if report:
@@ -913,6 +926,15 @@ async def plan_render(
         if not await asyncio.to_thread(jobs.report_place_free, report_path):
             report_note = jobs.REPORT_SKIPPED.format(name=Path(report_path).name)
             report_path = None
+        else:
+            # A failed render's report is its record: it is kept.
+            shared.declare(report_path, kept_on_error=True)
+    if shared.handing():
+        # The files the work reads or writes beside a source, judged now:
+        # a call that goes on as a job asks the platform nothing later.
+        caches = await asyncio.to_thread(_beside_files, resolved, media_info)
+        await shared.judge_beside(caches + edit.beside(resolved, media_info), writing=False)
+        await shared.judge_beside(caches, writing=True)
 
     scale = 1.0
     if mode == "preview":
@@ -1188,8 +1210,8 @@ async def _run_render(plan: RenderPlan, progress, cancelled, landing, peak: Peak
 
         # The output has landed: no cancel point from here on.
         try:
-            size_mb = await asyncio.to_thread(landed_size_mb, out)
-            out_info = await probe(out)
+            size_mb = await asyncio.to_thread(landed_size_mb, shared.landed(out))
+            out_info = await probe(shared.landed(out))
         except FileNotFoundError:
             raise ValueError(LANDED_GONE.format(name=Path(out).name)) from None
         shown = picture_seconds(out_info)

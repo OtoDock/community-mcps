@@ -138,13 +138,16 @@ def test_video_encode_args_strip_audio():
 
 def test_the_manifest_lets_a_call_run_as_long_as_a_final_render():
     """An engine ends a tool call at its own limit (Codex's is 60 s with none
-    declared): the manifest declares one at least as long as the longest
-    render, within the platform's bound of an hour."""
+    declared): the manifest declares the platform's bound of an hour, which
+    a preview fits in. A final that waits goes on as a platform job, whose
+    ceiling is two hours (``BACKGROUND_WORK_CEILING_S``'s default), so its
+    encode may take that long; a call that stays in its call is closed at
+    the hour, and its encode stops with it."""
     import json
     manifest = json.loads((Path(__file__).parent.parent / "manifest.json").read_text())
     limit = manifest["server"].get("tool_timeout_sec")
-    assert isinstance(limit, int) and renderer.FINAL_TIMEOUT_S <= limit <= 3600
-    assert renderer.PREVIEW_TIMEOUT_S < renderer.FINAL_TIMEOUT_S
+    assert limit == 3600 and "render_composition" in manifest["server"]["jobs"]
+    assert renderer.PREVIEW_TIMEOUT_S <= limit < renderer.FINAL_TIMEOUT_S == 7200
 
 
 def test_a_background_render_ends_before_the_platform_stops_keeping_the_tool_awake():

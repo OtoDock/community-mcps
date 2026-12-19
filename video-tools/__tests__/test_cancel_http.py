@@ -520,4 +520,8 @@ def test_a_waiting_render_sends_its_progress_by_step(tool, monkeypatch):
     assert notes and all(n["progressToken"] == 77 and n["total"] == 100.0 for n in notes)
     messages = " | ".join(n["message"] for n in notes)
     assert "audio, " in messages and "video, window " in messages and "left" in messages
-    assert out.exists() and "Rendered (preview)" in events[-1]["result"]["content"][0]["text"]
+    result = events[-1]["result"]
+    assert "Rendered (preview)" in result["content"][0]["text"]
+    # A waiting call hands its file to the platform: hidden beside its name.
+    [entry] = result["_meta"]["otodock/outputs"]
+    assert entry["path"] == out.name and (tool["work"] / entry["staged"]).is_file() and not out.exists()
