@@ -17,15 +17,15 @@ permissions:
   contents: read
 
 env:
-  SCHEMA_URL: https://raw.githubusercontent.com/OtoDock/oto-dock/v2.0.0/mcps/manifest.schema.json
-  SCHEMA_SHA256: ba745a16a3c808dcc8416d29515fe709f336dfeaf1b3f10078d902b67b303e34
+  SCHEMA_URL: https://raw.githubusercontent.com/OtoDock/oto-dock/v2.1.0/mcps/manifest.schema.json
+  SCHEMA_SHA256: 81fc5dbaec7912b6a0d7f788d64e96151741150396cfff18e64dae5dfb1f13e4
   # The writing check of OtoDock/oto-dock (its WRITING.md is the rules page):
   # the check's two files at a full commit of that repository's main, each
   # checked against its sha256. The platform's release gate reports a pin
   # that lags.
-  PROSE_URL: https://raw.githubusercontent.com/OtoDock/oto-dock/e67d0240025401f34906a01c5f59ad97a1e997a2/scripts/prose
-  PROSE_CHECK_SHA256: f3ba0196f6f4ac2e6b726e5da969b0e9a4bb28e364cf287fd945da587d85af76
-  PROSE_RULES_SHA256: ee3c9dcf5e649f0df20e1d0d39e22377b95f923398eb697b3ea8f6528957efd0
+  PROSE_URL: https://raw.githubusercontent.com/OtoDock/oto-dock/e85e09ed32131168554e8c4bf1c4086a88f0b7a0/scripts/prose
+  PROSE_CHECK_SHA256: cb52fc8ce9f51f0c90dfcf2071b6fc011dfa678dcba5a22dee86a1099eacb2c8
+  PROSE_RULES_SHA256: c003ff0fb26ff1183c30f69e2a632222a1f7e8a8b0a0eecc9dcc71c217dbbc56
 
 jobs:
   check:

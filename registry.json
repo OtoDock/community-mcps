@@ -1,6 +1,6 @@
 {
   "registry_version": "1",
-  "updated_at": "2026-12-18T14:37:09Z",
+  "updated_at": "2026-12-19T18:13:41Z",
   "platform_min_version": "1.0.0",
   "mcps": [
     {
@@ -471,9 +471,9 @@
     }
   ],
   "catalog": "mcps",
-  "sequence": 5,
+  "sequence": 6,
   "signature": {
     "key_id": "a1a010f0d9aa64fe",
-    "ed25519": "OnPu00srHfTCDmvXUiqwViz2mYebm3MuQ3yqgZR2IcQ89TI1EOL-Q6ZzPiQbSE_2Tv-FTLq1Y2UQjYh7lWL8Bg"
+    "ed25519": "_n1jESscJwEDzdG1QuhJr715sSJNPByeaNUcw5VKLpu36QTMDTD8l6zd_EYOao4WVWZBUp7fq_14vjW5I8ujCA"
   }
 }
